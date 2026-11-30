@@ -1,0 +1,277 @@
+function result = transcribe_main(wavPath, midiPath)
+%TRANSCRIBE_MAIN WAV -> onsets + pitch -> notes -> evaluation -> piano roll
+%   result = transcribe_main                     % file pickers
+%   result = transcribe_main(wavPath)            % MIDI auto-matched if it exists
+%   result = transcribe_main(wavPath, midiPath)  % midiPath = '' skips evaluation
+%
+%   Notes are K x 3 [onset (s), offset (s), MIDI pitch], same as read_midi_notes.
+%   Results go to results/<name>_notes.json, then python/render_piano_roll.py
+%   quantizes them to a beat grid and saves results/<name>_piano_roll.png.
+
+hopLen        = 512;      % shared STFT hop (onset + pitch)
+tolSec        = 0.05;     % onset match tolerance (s)
+skipAttack    = 0.04;     % ignore this much after each onset when voting on pitch (s)
+minNoteDur    = 0.08;     % drop notes shorter than this (s)
+showOnsetPlot = false;
+umidStr       = "UMID:19301769";
+
+matlabDir  = fileparts(mfilename('fullpath'));
+rootDir    = fileparts(matlabDir);
+dataDir    = fullfile(rootDir, 'data');
+resultsDir = fullfile(rootDir, 'results');
+pyScript   = fullfile(rootDir, 'python', 'render_piano_roll.py');
+addpath(matlabDir);
+
+%% Select files
+if nargin < 1
+    wavPath = '';
+end
+interactive = isempty(wavPath);
+if interactive
+    [wavName, wavDir] = uigetfile('*.wav', 'Select a WAV recording', fullfile(dataDir, 'audio'));
+    if isequal(wavName, 0)
+        error('transcribe_main:cancelled', 'No WAV file selected.');
+    end
+    wavPath = fullfile(wavDir, wavName);
+end
+if ~isfile(wavPath)
+    error('transcribe_main:fileNotFound', 'File not found: %s', wavPath);
+end
+[wavFolder, baseName, wavExt] = fileparts(wavPath);
+
+if nargin < 2
+    midiPath = find_midi(dataDir, wavFolder, baseName);
+    if isempty(midiPath) && interactive
+        [midiName, midiDir] = uigetfile('*.mid', 'Select reference MIDI (Cancel to skip)', ...
+            fullfile(dataDir, 'midi'));
+        if ~isequal(midiName, 0)
+            midiPath = fullfile(midiDir, midiName);
+        end
+    end
+end
+hasRef = ~isempty(midiPath);
+fprintf('Audio: %s\n', wavPath);
+if hasRef
+    fprintf('MIDI:  %s\n', midiPath);
+else
+    fprintf('MIDI:  none (skipping evaluation)\n');
+end
+
+%% Onset detection
+[onsetTimes, onsetInfo] = onset_detection(wavPath, showOnsetPlot);
+if showOnsetPlot
+    add_umid(gcf, umidStr);
+end
+
+%% Pitch detection (same hop as the onset STFT)
+pitchOut = freq_analysis(wavPath, struct('H', hopLen, 'keepSTFT', false));
+
+%% Segment into notes
+estNotes = segment_notes(onsetTimes, pitchOut, skipAttack, minNoteDur);
+fprintf('\n%d onsets -> %d notes\n', numel(onsetTimes), size(estNotes, 1));
+
+%% Evaluate against MIDI
+refNotes = zeros(0, 3);
+midiInfo = [];
+metrics  = [];
+if hasRef
+    [refNotes, midiInfo] = read_midi_notes(midiPath);
+    onsetRes = evaluate_onsets(estNotes(:,1), refNotes(:,1), tolSec, true);
+    noteRes  = evaluate_notes(estNotes, refNotes, tolSec, true);
+    pairIdx  = onsetRes.matchPairs;
+    pitchAcc = mean(estNotes(pairIdx(:,1), 3) == refNotes(pairIdx(:,2), 3));
+    fprintf('Pitch accuracy on onset-matched notes: %.3f\n', pitchAcc);
+    metrics = struct( ...
+        'onset', struct('precision', onsetRes.precision, 'recall', onsetRes.recall, ...
+                        'f1', onsetRes.f1, 'meanErr_ms', 1000*onsetRes.meanErr), ...
+        'note',  struct('precision', noteRes.precision, 'recall', noteRes.recall, ...
+                        'f1', noteRes.f1), ...
+        'pitchAcc', pitchAcc, 'tolSec', tolSec);
+end
+
+%% Tempo and meter
+bpmVal = get_bpm(midiInfo, baseName, interactive);
+if isempty(midiInfo)
+    timeSig = [4 4];
+else
+    timeSig = midiInfo.timeSig;
+end
+
+%% Summary figure
+plot_summary(pitchOut, onsetTimes, estNotes, refNotes, [baseName wavExt], umidStr);
+
+%% Export JSON
+if ~isfolder(resultsDir)
+    mkdir(resultsDir);
+end
+exportData = struct('source', [baseName wavExt], 'fs', onsetInfo.fs, 'hop', hopLen, ...
+    'bpm', bpmVal, 'timeSig', timeSig, ...
+    'estNotes', notes_to_struct(estNotes), 'refNotes', notes_to_struct(refNotes), ...
+    'metrics', metrics);
+jsonPath = fullfile(resultsDir, [baseName '_notes.json']);
+fid = fopen(jsonPath, 'w');
+fprintf(fid, '%s', jsonencode(exportData, 'PrettyPrint', true));
+fclose(fid);
+fprintf('\nSaved %s\n', jsonPath);
+
+%% Piano roll (Python)
+pngPath = fullfile(resultsDir, [baseName '_piano_roll.png']);
+pyCmd = sprintf('"%s" "%s" "%s" --out "%s"', find_python(), pyScript, jsonPath, pngPath);
+[pyStatus, pyOut] = system(pyCmd);
+if pyStatus ~= 0
+    warning('transcribe_main:python', 'Piano roll failed:\n%s', pyOut);
+    pngPath = '';
+else
+    fprintf('%s', pyOut);
+    figure('Name', 'Piano roll');
+    image(imread(pngPath));
+    axis image off;
+end
+
+result = struct('wavPath', wavPath, 'midiPath', midiPath, 'onsetTimes', onsetTimes, ...
+    'estNotes', estNotes, 'refNotes', refNotes, 'bpm', bpmVal, 'metrics', metrics, ...
+    'jsonPath', jsonPath, 'pngPath', pngPath);
+end
+
+%% ------------------------------------------------------------------------
+function midiPath = find_midi(dataDir, wavFolder, baseName)
+[~, category] = fileparts(wavFolder);
+candPaths = {fullfile(wavFolder, [baseName '.mid']), ...
+             fullfile(dataDir, 'midi', category, [baseName '.mid']), ...
+             fullfile(dataDir, 'midi', [baseName '.mid'])};
+midiPath = '';
+for c = 1:numel(candPaths)
+    if isfile(candPaths{c})
+        midiPath = candPaths{c};
+        return
+    end
+end
+end
+
+function estNotes = segment_notes(onsetTimes, pitchOut, skipAttack, minNoteDur)
+% Note n spans [onset_n, min(next onset, first unvoiced frame)).
+% Pitch = mode of per-frame MIDI pitch after the attack.
+frameTimes = pitchOut.tFrames(:);
+framePitch = pitchOut.midiFrame(:);
+isVoiced   = pitchOut.voiced(:);
+segBounds  = [sort(onsetTimes(:)); frameTimes(end)];
+estNotes   = zeros(0, 3);
+for n = 1:numel(segBounds) - 1
+    segIdx  = find(frameTimes >= segBounds(n) & frameTimes < segBounds(n+1));
+    firstOn = find(isVoiced(segIdx), 1);
+    if isempty(firstOn)
+        continue
+    end
+    offRel = find(~isVoiced(segIdx(firstOn:end)), 1);
+    if isempty(offRel)
+        offTime = segBounds(n+1);
+    else
+        offTime = frameTimes(segIdx(firstOn + offRel - 1));
+    end
+    if offTime - segBounds(n) < minNoteDur
+        continue
+    end
+    inNote = isVoiced & frameTimes >= segBounds(n) + skipAttack & frameTimes < offTime;
+    if ~any(inNote)
+        inNote = isVoiced & frameTimes >= segBounds(n) & frameTimes < offTime;
+    end
+    estNotes(end+1, :) = [segBounds(n), offTime, mode(framePitch(inNote))]; %#ok<AGROW>
+end
+end
+
+function bpmVal = get_bpm(midiInfo, baseName, interactive)
+% MIDI tempo > number in the filename (e.g. Cmaj_120_qrtr) > ask > 120
+if ~isempty(midiInfo)
+    bpmVal = midiInfo.bpm;
+    return
+end
+nameTok = regexp(baseName, '_(\d{2,3})(_|$)', 'tokens', 'once');
+if ~isempty(nameTok)
+    bpmVal = str2double(nameTok{1});
+    return
+end
+bpmVal = NaN;
+if interactive
+    userAns = inputdlg('Tempo (BPM):', 'Tempo', 1, {'120'});
+    if ~isempty(userAns)
+        bpmVal = str2double(userAns{1});
+    end
+end
+if isnan(bpmVal) || bpmVal <= 0
+    warning('transcribe_main:bpm', 'No tempo found; assuming 120 BPM.');
+    bpmVal = 120;
+end
+end
+
+function plot_summary(pitchOut, onsetTimes, estNotes, refNotes, figTitle, umidStr)
+fig = figure('Name', 'Transcription summary', 'Position', [100 100 1000 550]);
+imagesc(pitchOut.tFrames, pitchOut.midiAxis, pitchOut.Yh.');
+axis xy; colormap(fig, flipud(gray)); hold on;
+for k = 1:size(refNotes, 1)
+    rectangle('Position', [refNotes(k,1), refNotes(k,3) - 0.5, diff(refNotes(k,1:2)), 1], ...
+        'EdgeColor', [0 0.6 0], 'LineStyle', '--', 'LineWidth', 1.5);
+end
+for k = 1:size(estNotes, 1)
+    rectangle('Position', [estNotes(k,1), estNotes(k,3) - 0.4, diff(estNotes(k,1:2)), 0.8], ...
+        'EdgeColor', 'r', 'LineWidth', 1.5);
+end
+if ~isempty(onsetTimes)
+    xline(onsetTimes, ':b');
+end
+legH = [plot(NaN, NaN, 'r-', 'LineWidth', 1.5), ...
+        plot(NaN, NaN, '--', 'Color', [0 0.6 0], 'LineWidth', 1.5), ...
+        plot(NaN, NaN, ':b')];
+legend(legH, {'Detected notes', 'MIDI reference', 'Onsets'}, 'Location', 'northeastoutside');
+
+allPitch = [estNotes(:,3); refNotes(:,3)];
+if ~isempty(allPitch)
+    pitchTicks = (min(allPitch) - 3):(max(allPitch) + 3);
+    ylim(pitchTicks([1 end]) + [-0.5 0.5]);
+    yticks(pitchTicks);
+    yticklabels(midi_to_name(pitchTicks));
+end
+xlabel('Time (s)'); ylabel('Pitch');
+title(['Harmonic-summed spectrogram + detected notes: ' figTitle], 'Interpreter', 'none');
+add_umid(fig, umidStr);
+end
+
+function add_umid(fig, umidStr)
+figure(fig);
+annotation('textbox', [0.78 0 0.2 0.05], 'String', umidStr, ...
+    'EdgeColor', 'none', 'HorizontalAlignment', 'right');
+end
+
+function noteList = notes_to_struct(noteMat)
+if isempty(noteMat)
+    noteList = [];
+    return
+end
+noteList = struct('onset', num2cell(noteMat(:,1)), 'offset', num2cell(noteMat(:,2)), ...
+    'midi', num2cell(noteMat(:,3)), 'name', midi_to_name(noteMat(:,3)));
+end
+
+function nameList = midi_to_name(midiVals)
+pitchClass = {'C','C#','D','D#','E','F','F#','G','G#','A','A#','B'};
+midiVals = midiVals(:);
+nameList = cell(numel(midiVals), 1);
+for k = 1:numel(midiVals)
+    nameList{k} = sprintf('%s%d', pitchClass{mod(midiVals(k), 12) + 1}, floor(midiVals(k)/12) - 1);
+end
+end
+
+function pyExe = find_python()
+% MATLAB's configured Python if there is one, else the py launcher on Windows
+% (plain "python" can hit the Microsoft Store alias), else python on PATH
+if ispc
+    pyExe = 'py';
+else
+    pyExe = 'python';
+end
+try
+    pyInfo = pyenv;
+    if strlength(pyInfo.Executable) > 0
+        pyExe = char(pyInfo.Executable);
+    end
+catch
+end
+end
