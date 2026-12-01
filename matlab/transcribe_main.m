@@ -10,7 +10,6 @@ function result = transcribe_main(wavPath, midiPath)
 
 hopLen        = 512;      % shared STFT hop (onset + pitch)
 tolSec        = 0.05;     % onset match tolerance (s)
-skipAttack    = 0.04;     % ignore this much after each onset when voting on pitch (s)
 minNoteDur    = 0.08;     % drop notes shorter than this (s)
 showOnsetPlot = false;
 umidStr       = "UMID:19301769";
@@ -63,11 +62,19 @@ if showOnsetPlot
     add_umid(gcf, umidStr);
 end
 
-%% Pitch detection (same hop as the onset STFT)
-pitchOut = freq_analysis(wavPath, struct('H', hopLen, 'keepSTFT', false));
+%% Pitch detection
+pitchOut = freq_analysis(wavPath, struct( ...
+    'onsetTimes', onsetTimes, ...
+    'keepSTFT', false));
 
 %% Segment into notes
-estNotes = segment_notes(onsetTimes, pitchOut, skipAttack, minNoteDur);
+audioInfo = audioinfo(wavPath);
+fs = onsetInfo.fs;
+hopLen = pitchOut.params.H;
+
+estNotes = segment_notes(pitchOut, fs, ...
+    audioInfo.Duration, minNoteDur);
+
 fprintf('\n%d onsets -> %d notes\n', numel(onsetTimes), size(estNotes, 1));
 
 %% Evaluate against MIDI
@@ -148,35 +155,64 @@ for c = 1:numel(candPaths)
 end
 end
 
-function estNotes = segment_notes(onsetTimes, pitchOut, skipAttack, minNoteDur)
-% Note n spans [onset_n, min(next onset, first unvoiced frame)).
-% Pitch = mode of per-frame MIDI pitch after the attack.
-frameTimes = pitchOut.tFrames(:);
-framePitch = pitchOut.midiFrame(:);
-isVoiced   = pitchOut.voiced(:);
-segBounds  = [sort(onsetTimes(:)); frameTimes(end)];
-estNotes   = zeros(0, 3);
-for n = 1:numel(segBounds) - 1
-    segIdx  = find(frameTimes >= segBounds(n) & frameTimes < segBounds(n+1));
-    firstOn = find(isVoiced(segIdx), 1);
-    if isempty(firstOn)
-        continue
-    end
-    offRel = find(~isVoiced(segIdx(firstOn:end)), 1);
-    if isempty(offRel)
-        offTime = segBounds(n+1);
-    else
-        offTime = frameTimes(segIdx(firstOn + offRel - 1));
-    end
-    if offTime - segBounds(n) < minNoteDur
-        continue
-    end
-    inNote = isVoiced & frameTimes >= segBounds(n) + skipAttack & frameTimes < offTime;
-    if ~any(inNote)
-        inNote = isVoiced & frameTimes >= segBounds(n) & frameTimes < offTime;
-    end
-    estNotes(end+1, :) = [segBounds(n), offTime, mode(framePitch(inNote))]; %#ok<AGROW>
+function estNotes = segment_notes(out, fs, audioDuration, minNoteDur)
+
+numFrames = numel(out.tFrames);
+nb = numel(out.midiAxis);
+
+% Create a logical matrix of detected notes
+noteMatrix = false(numFrames, nb);
+
+for i = 1:numFrames
+    noteMatrix(i,:) = ismember( ...
+        out.midiAxis, out.midiNotes{i});
 end
+
+estNotes = zeros(0,3);
+hopTime = out.params.H / fs;
+
+% Analyze each MIDI note independently
+for k = 1:nb
+
+    pitch = out.midiAxis(k);
+
+    transitions = diff([0; noteMatrix(:,k); 0]);
+
+    starts = find(~isnan(out.noteStarts(:,k)));
+    ends = find(transitions == -1) - 1;
+
+    for j = 1:numel(starts)
+
+        % Actual assigned onset timestamp
+        t0 = out.noteStarts(starts(j), k);
+
+        % Find the next deactivation of this pitch
+        endFrame = ends(find(ends >= starts(j), 1));
+
+        if isempty(endFrame)
+            continue;
+        end
+
+        t1 = min(out.tFrames(endFrame) + hopTime, ...
+                 audioDuration);
+
+        % End the note early if it is struck again
+        if j < numel(starts)
+            t1 = min(t1, out.noteStarts(starts(j+1), k));
+        end
+
+        if (t1 - t0) < minNoteDur
+            continue;
+        end
+
+        estNotes = [estNotes; t0, t1, pitch];
+
+    end
+end
+
+% Sort notes chronologically
+estNotes = sortrows(estNotes, 1);
+
 end
 
 function bpmVal = get_bpm(midiInfo, baseName, interactive)

@@ -1,47 +1,7 @@
 function out = freq_analysis(x, fs, opts)
-%FREQ_ANALYSIS  Long-window STFT pitch analysis (frequency section only).
-%
-%   out = freq_analysis('song.wav')          % reads the WAV file for you
-%   out = freq_analysis('song.wav', opts)
-%   out = freq_analysis(x, fs)               % or pass samples directly
-%   out = freq_analysis(x, fs, opts)
-%
-%   Steps (per the "Frequency" and "Segment Notes" sections of the write-up):
-%     1. optional highpass filter
-%     2. zero-pad N/2 so frame m is centered at t_m = m*H/fs
-%     3. long-window STFT
-%     4. semitone pooling   Y_LF(n,b) = sum_{k in P(b)} |X(n,k)|^2
-%     5. log compression + harmonic summation
-%     6. per-frame MIDI pitch = argmax_b Y~(n,b)
-%
-%   Inputs
-%     x     audio vector (mono)
-%     fs    sampling rate (Hz)
-%     opts  (optional) struct; any field can be omitted:
-%           N          window length                    [4096]
-%           H          hop in samples                   [512]  (matches onset_detection)
-%           zpFactor   Nfft = zpFactor*N                [4]  (1 = exactly as in report)
-%           Nh         harmonics in harmonic summation  [5]
-%           gammaLog   log-compression factor (>1)      [1000]
-%           hpCutoff   highpass cutoff Hz ([] = off)    [60]
-%           minMidi    lowest pitch searched            [36]  (C2)
-%           maxMidi    highest pitch searched           [96]  (C7)
-%           gateRel    voiced if energy > gateRel*max   [0.02]
-%           keepSTFT   return the full complex STFT     [true]
-%
-%   Output struct "out"
-%     tFrames    numFrames x 1   frame times (s), t_m = m*H/fs   <- shared time grid
-%     midiAxis   1 x nb          MIDI number for each semitone column
-%     Y_LF       numFrames x nb  semitone-pooled power spectrogram
-%     Yc         numFrames x nb  log-compressed Y_LF
-%     Yh         numFrames x nb  harmonic-summed salience Y~
-%     midiFrame  numFrames x 1   detected MIDI pitch (NaN where unvoiced)
-%     f0Hz       numFrames x 1   detected f0 in Hz (NaN where unvoiced)
-%     voiced     numFrames x 1   logical gate
-%     X, fk      full STFT (numFrames x nBins) and bin frequencies (Hz), if keepSTFT
-%     params     the parameters actually used (for logging / merging)
 
-    %% 0. Input handling: filename or raw samples
+
+%% 0. Input handling: filename or raw samples
     if ischar(x) || isstring(x)
         if nargin >= 2 && isstruct(fs)
             opts = fs;                       % freq_analysis('file.wav', opts)
@@ -110,15 +70,148 @@ function out = freq_analysis(x, fs, opts)
         Yh = Yh + Ypad(:, (1:nb) + shifts(h));
     end
 
-    %% 6. Pitch per frame
-    [~, iMax] = max(Yh, [], 2);
-    midiFrame = p.minMidi + iMax - 1;
 
-    frameEnergy = sum(Y_LF, 2);
-    voiced = frameEnergy > p.gateRel * max(frameEnergy);
-    midiFrame(~voiced) = NaN;
+%% 6. Polyphonic pitch detection
 
-    f0Hz = 440 * 2.^((midiFrame - 69)/12);            % elementwise power (vector input)
+frameEnergy = sum(Y_LF, 2);
+voiced = frameEnergy > p.gateRel * max(frameEnergy);
+
+midiAxis = p.minMidi:p.maxMidi;
+[numFrames, nb] = size(Yh);
+
+midiNotes = cell(numFrames, 1);
+
+% Detection parameters
+relativeThreshold = 0.60;
+fundamentalThreshold = 0.50;
+onsetThreshold = 0.20;
+continuationThreshold = 0.20;
+releaseFrames = 2;
+
+% Note tracking variables
+activeNotes = false(1, nb);
+peakEnergy = zeros(1, nb);
+lowEnergyCount = zeros(1, nb);
+risingEnergy = zeros(1,nb);
+noteStarts = nan(numFrames, nb);
+lastOnset = nan(1, nb);
+
+
+% Comment Later
+onsetTolerance = 0.05;
+
+nearestOnset = nan(numFrames, 1);
+
+for i = 1:numFrames
+
+    [distance, idx] = min(abs(p.onsetTimes - tFrames(i)));
+
+    if ~isempty(distance) && distance <= onsetTolerance
+        nearestOnset(i) = p.onsetTimes(idx);
+    end
+
+end
+
+nearOnset = ~isnan(nearestOnset);
+
+
+% Per-note positive spectral flux
+Yflux = max(0, diff([zeros(1, nb); Yh], 1, 1));
+
+for i = 1:numFrames
+
+    % Current harmonic and fundamental energies
+    yh = Yh(i,:);
+    yc = Yc(i,:);
+    flux = Yflux(i,:);
+
+    % Find local peaks in Yh
+    [~, locs] = findpeaks([0, yh, 0], ...
+        'MinPeakHeight', 0.05 * max(yh));
+
+    locs = locs - 1;
+
+    isPeak = false(1, nb);
+    isPeak(locs) = true;
+
+    % Include strong neighboring notes
+    for k = locs(:).'
+        neighbors = [k-1, k+1];
+        neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
+
+        strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
+
+        isPeak(neighbors(strongNeighbors)) = true;
+    end
+
+    % Conditions for detecting new notes
+    isStrong = yh >= relativeThreshold * max(yh);
+
+    hasFundamental = yc >= fundamentalThreshold * max(yc);
+
+    hasOnset = flux >= onsetThreshold * yh & flux > 0;
+
+    % Activate new notes
+    newNotes = ~activeNotes & isPeak & isStrong ...
+               & hasFundamental & hasOnset & voiced(i);
+
+    % Count consecutive increases in Yh
+    isRising = flux > 0;
+
+    risingEnergy(activeNotes & isRising) = ...
+        risingEnergy(activeNotes & isRising) + 1;
+
+    risingEnergy(~activeNotes | ~isRising) = 0;
+
+% Assign onset times
+    if nearOnset(i)
+
+        repeatedNotes = activeNotes ...
+            & risingEnergy >= 3 ...
+            & isStrong ...
+            & hasFundamental ...
+            & voiced(i) ...
+            & lastOnset ~= nearestOnset(i);
+
+        struckNotes = newNotes | repeatedNotes;
+
+        noteStarts(i, struckNotes) = nearestOnset(i);
+        lastOnset(struckNotes) = nearestOnset(i);
+
+    else
+
+        noteStarts(i, newNotes) = tFrames(i);
+
+    end
+
+    
+    activeNotes(newNotes) = true;
+
+    % Track maximum energy of each active note
+    peakEnergy(activeNotes) = max( ...
+        peakEnergy(activeNotes), yh(activeNotes));
+
+    % Check whether each active note has decayed
+    isWeak = yh < continuationThreshold * peakEnergy;
+
+    % Count consecutive weak frames
+    lowEnergyCount(activeNotes & isWeak) = ...
+        lowEnergyCount(activeNotes & isWeak) + 1;
+
+    lowEnergyCount(~isWeak) = 0;
+
+    % Deactivate notes that have ended
+    endedNotes = activeNotes & ...
+                 lowEnergyCount >= releaseFrames;
+
+    activeNotes(endedNotes) = false;
+    peakEnergy(endedNotes) = 0;
+    lowEnergyCount(endedNotes) = 0;
+
+    % Store all currently active notes
+    midiNotes{i} = midiAxis(activeNotes);
+
+end
 
     %% Package output
     out.tFrames   = tFrames;
@@ -126,9 +219,13 @@ function out = freq_analysis(x, fs, opts)
     out.Y_LF      = Y_LF;
     out.Yc        = Yc;
     out.Yh        = Yh;
-    out.midiFrame = midiFrame;
-    out.f0Hz      = f0Hz;
+    out.midiNotes = midiNotes;
+    out.Yflux     = Yflux;
     out.voiced    = voiced;
+    out.noteStarts = noteStarts;
+    out.nearestOnset = nearestOnset;
+    out.nearOnset = nearOnset;
+
     if p.keepSTFT
         out.X  = X;
         out.fk = fk;
@@ -138,7 +235,7 @@ end
 
 function p = setDefaults(opts, fs)
     d.N        = 4096;
-    d.H        = 512;               % same hop as onset_detection
+    d.H        = round(fs/100);     % 441 at 44.1 kHz; override to match the onset STFT
     d.zpFactor = 4;
     d.Nh       = 5;
     d.gammaLog = 1000;
@@ -147,6 +244,7 @@ function p = setDefaults(opts, fs)
     d.maxMidi  = 96;
     d.gateRel  = 0.02;
     d.keepSTFT = true;
+    d.onsetTimes = [];
 
     p = d;
     f = fieldnames(opts);

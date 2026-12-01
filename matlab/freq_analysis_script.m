@@ -8,7 +8,10 @@ wavFile = 'test_data/Testmelody_120.wav';     % change to your file
 minNoteDur = 0.10;                 % ignore pitch runs shorter than this (s)
 
 %% Read + analyze (freq_analysis reads the file itself)
-out = freq_analysis(wavFile);      % pass a struct as 2nd arg to override defaults
+[onsetTimes, onsetInfo] = onset_detection(wavFile, true);
+
+out = freq_analysis(wavFile, struct( ...
+    'onsetTimes', onsetTimes));     % pass a struct as 2nd arg to override defaults
 % e.g. out = freq_analysis(wavFile, struct('Nh', 4, 'zpFactor', 1));
 
 [x, fs] = audioread(wavFile);      % only needed here for the waveform plot
@@ -30,7 +33,7 @@ subplot(4,1,3);
 imagesc(out.tFrames, out.midiAxis, out.Yh.'); axis xy; colorbar;
 xlabel('Time (s)'); ylabel('MIDI'); title('After harmonic summation');
 
-% Detection Plots (works for multiple notes)
+%% Detection Plots (works for multiple notes)
 subplot(4,1,4);
 hold on;
 
@@ -40,6 +43,20 @@ for i = 1:numel(out.tFrames)
 
     plot(out.tFrames(i) * ones(size(notes)), ...
          notes, 'b.');
+
+end
+
+for t = onsetTimes(:).'
+    xline(t, 'r--');
+end
+
+[rows, cols] = find(~isnan(out.noteStarts));
+
+for j = 1:numel(rows)
+
+    plot(out.noteStarts(rows(j), cols(j)), ...
+         out.midiAxis(cols(j)), ...
+         'rx', 'MarkerSize', 8, 'LineWidth', 2);
 
 end
 
@@ -76,17 +93,26 @@ for k = 1:nb
 
     pitch = out.midiAxis(k);
 
-    % Find when this note starts and ends
     transitions = diff([0; noteMatrix(:,k); 0]);
 
-    starts = find(transitions == 1);
+    starts = find(~isnan(out.noteStarts(:,k)));
     ends = find(transitions == -1) - 1;
 
     for j = 1:numel(starts)
 
-        t0 = out.tFrames(starts(j));
-        t1 = min(out.tFrames(ends(j)) + hopTime, ...
+        % Actual assigned onset timestamp
+        t0 = out.noteStarts(starts(j), k);
+
+        % Find the next deactivation of this pitch
+        endFrame = ends(find(ends >= starts(j), 1));
+
+        t1 = min(out.tFrames(endFrame) + hopTime, ...
                  length(x)/fs);
+
+        % End the note early if it is struck again
+        if j < numel(starts)
+            t1 = min(t1, out.noteStarts(starts(j+1), k));
+        end
 
         if (t1 - t0) < minNoteDur
             continue;
@@ -95,7 +121,6 @@ for k = 1:nb
         noteList = [noteList; t0, t1, pitch];
 
     end
-
 end
 
 % Sort notes chronologically
@@ -256,6 +281,28 @@ releaseFrames = 2;
 activeNotes = false(1, nb);
 peakEnergy = zeros(1, nb);
 lowEnergyCount = zeros(1, nb);
+risingEnergy = zeros(1,nb);
+noteStarts = nan(numFrames, nb);
+lastOnset = nan(1, nb);
+
+
+% Comment Later
+onsetTolerance = 0.05;
+
+nearestOnset = nan(numFrames, 1);
+
+for i = 1:numFrames
+
+    [distance, idx] = min(abs(p.onsetTimes - tFrames(i)));
+
+    if ~isempty(distance) && distance <= onsetTolerance
+        nearestOnset(i) = p.onsetTimes(idx);
+    end
+
+end
+
+nearOnset = ~isnan(nearestOnset);
+
 
 % Per-note positive spectral flux
 Yflux = max(0, diff([zeros(1, nb); Yh], 1, 1));
@@ -297,6 +344,36 @@ for i = 1:numFrames
     newNotes = ~activeNotes & isPeak & isStrong ...
                & hasFundamental & hasOnset & voiced(i);
 
+    % Count consecutive increases in Yh
+    isRising = flux > 0;
+
+    risingEnergy(activeNotes & isRising) = ...
+        risingEnergy(activeNotes & isRising) + 1;
+
+    risingEnergy(~activeNotes | ~isRising) = 0;
+
+% Assign onset times
+    if nearOnset(i)
+
+        repeatedNotes = activeNotes ...
+            & risingEnergy >= 3 ...
+            & isStrong ...
+            & hasFundamental ...
+            & voiced(i) ...
+            & lastOnset ~= nearestOnset(i);
+
+        struckNotes = newNotes | repeatedNotes;
+
+        noteStarts(i, struckNotes) = nearestOnset(i);
+        lastOnset(struckNotes) = nearestOnset(i);
+
+    else
+
+        noteStarts(i, newNotes) = tFrames(i);
+
+    end
+
+    
     activeNotes(newNotes) = true;
 
     % Track maximum energy of each active note
@@ -334,6 +411,10 @@ end
     out.midiNotes = midiNotes;
     out.Yflux     = Yflux;
     out.voiced    = voiced;
+    out.noteStarts = noteStarts;
+    out.nearestOnset = nearestOnset;
+    out.nearOnset = nearOnset;
+
     if p.keepSTFT
         out.X  = X;
         out.fk = fk;
@@ -352,6 +433,7 @@ function p = setDefaults(opts, fs)
     d.maxMidi  = 96;
     d.gateRel  = 0.02;
     d.keepSTFT = true;
+    d.onsetTimes = [];
 
     p = d;
     f = fieldnames(opts);
