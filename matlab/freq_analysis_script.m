@@ -4,7 +4,7 @@
 
 clear; clc; close all;
 
-wavFile = 'test_data/Testmelody_120.wav';     % change to your file
+wavFile = 'test_data/testmelody_120.wav';     % change to your file
 minNoteDur = 0.10;                 % ignore pitch runs shorter than this (s)
 
 %% Read + analyze (freq_analysis reads the file itself)
@@ -271,8 +271,8 @@ midiAxis = p.minMidi:p.maxMidi;
 midiNotes = cell(numFrames, 1);
 
 % Detection parameters
-relativeThreshold = 0.60;
-fundamentalThreshold = 0.50;
+relativeThreshold = 0.65;
+fundamentalThreshold = 0.30;
 onsetThreshold = 0.20;
 continuationThreshold = 0.20;
 releaseFrames = 2;
@@ -324,14 +324,15 @@ for i = 1:numFrames
     isPeak(locs) = true;
 
     % Include strong neighboring notes
-    for k = locs(:).'
-        neighbors = [k-1, k+1];
-        neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
+    %for k = locs(:).'
+        %neighbors = [k-1, k+1];
+        %neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
 
-        strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
+        
+        %strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
 
-        isPeak(neighbors(strongNeighbors)) = true;
-    end
+        %isPeak(neighbors(strongNeighbors)) = true;
+    %end
 
     % Conditions for detecting new notes
     isStrong = yh >= relativeThreshold * max(yh);
@@ -341,8 +342,16 @@ for i = 1:numFrames
     hasOnset = flux >= onsetThreshold * yh & flux > 0;
 
     % Activate new notes
-    newNotes = ~activeNotes & isPeak & isStrong ...
-               & hasFundamental & hasOnset & voiced(i);
+    ycRise = yc - Yc(max(1, i-2), :);
+    hasFundamentalAttack = ycRise > 0 & ycRise >= 0.50 * yc;
+
+    ycLeft  = [-Inf, yc(1:end-1)];
+    ycRight = [yc(2:end), -Inf];
+    isFundamentalPeak = yc > ycLeft & yc > ycRight;
+
+    newNotes = ~activeNotes & isPeak & isStrong & hasFundamental ...
+        & (hasOnset | (nearOnset(i) & hasFundamentalAttack & isFundamentalPeak)) ...
+        & voiced(i);
 
     % Count consecutive increases in Yh
     isRising = flux > 0;
@@ -359,6 +368,7 @@ for i = 1:numFrames
             & risingEnergy >= 3 ...
             & isStrong ...
             & hasFundamental ...
+            & hasOnset ...
             & voiced(i) ...
             & lastOnset ~= nearestOnset(i);
 
