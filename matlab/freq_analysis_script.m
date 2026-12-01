@@ -4,7 +4,7 @@
 
 clear; clc; close all;
 
-wavFile = 'Cmaj_60_qrtr_asc.wav';     % <-- change to your file
+wavFile = 'test_data/Testmelody_120.wav';     % change to your file
 minNoteDur = 0.10;                 % ignore pitch runs shorter than this (s)
 
 %% Read + analyze (freq_analysis reads the file itself)
@@ -30,27 +30,92 @@ subplot(4,1,3);
 imagesc(out.tFrames, out.midiAxis, out.Yh.'); axis xy; colorbar;
 xlabel('Time (s)'); ylabel('MIDI'); title('After harmonic summation');
 
+% Detection Plots (works for multiple notes)
 subplot(4,1,4);
-plot(out.tFrames, out.midiFrame, '.-'); grid on;
-xlabel('Time (s)'); ylabel('MIDI pitch'); title('Detected pitch per frame');
+hold on;
 
-%% Rough note list (runs of constant pitch; replace with onset-based
-%  segmentation once the onset detector is merged)
-mm = out.midiFrame;
-mm(isnan(mm)) = 0;                                  % 0 = unvoiced
-starts = find([true; diff(mm) ~= 0]);
-ends   = [starts(2:end) - 1; numel(mm)];
-names  = {'C','C#','D','D#','E','F','F#','G','G#','A','A#','B'};
+for i = 1:numel(out.tFrames)
 
+    notes = out.midiNotes{i};
+
+    plot(out.tFrames(i) * ones(size(notes)), ...
+         notes, 'b.');
+
+end
+
+grid on;
+xlabel('Time (s)');
+ylabel('MIDI pitch');
+title('Detected notes per frame');
+ylim([out.midiAxis(1)-1, out.midiAxis(end)+1]);
+hold off;
+
+%% Rough polyphonic note list
+
+numFrames = numel(out.tFrames);
+nb = numel(out.midiAxis);
+
+% Create a logical matrix of detected notes
+noteMatrix = false(numFrames, nb);
+
+for i = 1:numFrames
+
+    noteMatrix(i,:) = ismember( ...
+        out.midiAxis, out.midiNotes{i});
+
+end
+
+names = {'C','C#','D','D#','E','F', ...
+         'F#','G','G#','A','A#','B'};
+
+noteList = [];
+hopTime = out.params.H / fs;
+
+% Analyze each MIDI note independently
+for k = 1:nb
+
+    pitch = out.midiAxis(k);
+
+    % Find when this note starts and ends
+    transitions = diff([0; noteMatrix(:,k); 0]);
+
+    starts = find(transitions == 1);
+    ends = find(transitions == -1) - 1;
+
+    for j = 1:numel(starts)
+
+        t0 = out.tFrames(starts(j));
+        t1 = min(out.tFrames(ends(j)) + hopTime, ...
+                 length(x)/fs);
+
+        if (t1 - t0) < minNoteDur
+            continue;
+        end
+
+        noteList = [noteList; t0, t1, pitch];
+
+    end
+
+end
+
+% Sort notes chronologically
+if ~isempty(noteList)
+    noteList = sortrows(noteList, 1);
+end
+
+% Print detected notes
 fprintf('\n  Start(s)  End(s)   MIDI  Note\n');
-for i = 1:numel(starts)
-    pitch = mm(starts(i));
-    if pitch == 0, continue; end
-    t0 = out.tFrames(starts(i));
-    t1 = out.tFrames(ends(i));
-    if (t1 - t0) < minNoteDur, continue; end
-    fprintf('  %7.3f  %7.3f   %3d   %s%d\n', t0, t1, pitch, ...
+
+for i = 1:size(noteList, 1)
+
+    t0 = noteList(i,1);
+    t1 = noteList(i,2);
+    pitch = noteList(i,3);
+
+    fprintf('  %7.3f  %7.3f   %3d   %s%d\n', ...
+        t0, t1, pitch, ...
         names{mod(pitch,12)+1}, floor(pitch/12)-1);
+
 end
 
 
@@ -169,15 +234,96 @@ function out = freq_analysis(x, fs, opts)
         Yh = Yh + Ypad(:, (1:nb) + shifts(h));
     end
 
-    %% 6. Pitch per frame
-    [~, iMax] = max(Yh, [], 2);
-    midiFrame = p.minMidi + iMax - 1;
 
-    frameEnergy = sum(Y_LF, 2);
-    voiced = frameEnergy > p.gateRel * max(frameEnergy);
-    midiFrame(~voiced) = NaN;
+%% 6. Polyphonic pitch detection
 
-    f0Hz = 440 * 2.^((midiFrame - 69)/12);            % elementwise power (vector input)
+frameEnergy = sum(Y_LF, 2);
+voiced = frameEnergy > p.gateRel * max(frameEnergy);
+
+midiAxis = p.minMidi:p.maxMidi;
+[numFrames, nb] = size(Yh);
+
+midiNotes = cell(numFrames, 1);
+
+% Detection parameters
+relativeThreshold = 0.60;
+fundamentalThreshold = 0.50;
+onsetThreshold = 0.20;
+continuationThreshold = 0.20;
+releaseFrames = 2;
+
+% Note tracking variables
+activeNotes = false(1, nb);
+peakEnergy = zeros(1, nb);
+lowEnergyCount = zeros(1, nb);
+
+% Per-note positive spectral flux
+Yflux = max(0, diff([zeros(1, nb); Yh], 1, 1));
+
+for i = 1:numFrames
+
+    % Current harmonic and fundamental energies
+    yh = Yh(i,:);
+    yc = Yc(i,:);
+    flux = Yflux(i,:);
+
+    % Find local peaks in Yh
+    [~, locs] = findpeaks([0, yh, 0], ...
+        'MinPeakHeight', 0.05 * max(yh));
+
+    locs = locs - 1;
+
+    isPeak = false(1, nb);
+    isPeak(locs) = true;
+
+    % Include strong neighboring notes
+    for k = locs(:).'
+        neighbors = [k-1, k+1];
+        neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
+
+        strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
+
+        isPeak(neighbors(strongNeighbors)) = true;
+    end
+
+    % Conditions for detecting new notes
+    isStrong = yh >= relativeThreshold * max(yh);
+
+    hasFundamental = yc >= fundamentalThreshold * max(yc);
+
+    hasOnset = flux >= onsetThreshold * yh & flux > 0;
+
+    % Activate new notes
+    newNotes = ~activeNotes & isPeak & isStrong ...
+               & hasFundamental & hasOnset & voiced(i);
+
+    activeNotes(newNotes) = true;
+
+    % Track maximum energy of each active note
+    peakEnergy(activeNotes) = max( ...
+        peakEnergy(activeNotes), yh(activeNotes));
+
+    % Check whether each active note has decayed
+    isWeak = yh < continuationThreshold * peakEnergy;
+
+    % Count consecutive weak frames
+    lowEnergyCount(activeNotes & isWeak) = ...
+        lowEnergyCount(activeNotes & isWeak) + 1;
+
+    lowEnergyCount(~isWeak) = 0;
+
+    % Deactivate notes that have ended
+    endedNotes = activeNotes & ...
+                 lowEnergyCount >= releaseFrames;
+
+    activeNotes(endedNotes) = false;
+    peakEnergy(endedNotes) = 0;
+    lowEnergyCount(endedNotes) = 0;
+
+    % Store all currently active notes
+    midiNotes{i} = midiAxis(activeNotes);
+
+end
 
     %% Package output
     out.tFrames   = tFrames;
@@ -185,8 +331,8 @@ function out = freq_analysis(x, fs, opts)
     out.Y_LF      = Y_LF;
     out.Yc        = Yc;
     out.Yh        = Yh;
-    out.midiFrame = midiFrame;
-    out.f0Hz      = f0Hz;
+    out.midiNotes = midiNotes;
+    out.Yflux     = Yflux;
     out.voiced    = voiced;
     if p.keepSTFT
         out.X  = X;
