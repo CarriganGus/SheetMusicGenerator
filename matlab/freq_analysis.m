@@ -55,16 +55,17 @@ function out = freq_analysis(x, fs, opts)
 
 
 %% 4. Semitone pooling:  P(b) = {k : Bin(f_k) = b},  Bin(f) = floor(12*log2(f/440)+69.5)
+    
+    analysisMaxMidi = p.maxMidi + round(12*log2(p.Nh));
     fLo   = 440 * 2.^((p.minMidi - 0.5 - 69)/12);
-    fHi   = 440 * 2.^((p.maxMidi + 0.5 - 69)/12);
+    fHi = 440 * 2.^((analysisMaxMidi + 0.5 - 69)/12);
     kIdx  = find(fk >= fLo & fk < fHi);
     bMidi = floor(12*log2(fk(kIdx)/440) + 69.5);
-    nb    = p.maxMidi - p.minMidi + 1;
+    nb = analysisMaxMidi - p.minMidi + 1;
     bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);  % clamp for floating point edge cases
 
     Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));   % nb x K
     Y_LF = abs(X(:, kIdx)).^2 * Pmat.';   % numFrames x nb
-
 
 
 %% 5. Log compression + harmonic summation
@@ -77,6 +78,13 @@ function out = freq_analysis(x, fs, opts)
     for h = 1:p.Nh
         Yh = Yh + Ypad(:, (1:nb) + shifts(h));
     end
+
+nb = p.maxMidi - p.minMidi + 1;
+
+Yh = Yh(:,1:nb);
+Yc = Yc(:,1:nb);
+Y_LF = Y_LF(:,1:nb);
+
 
 
 
