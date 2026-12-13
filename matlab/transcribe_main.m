@@ -6,13 +6,13 @@ hopLen        = 512;  % shared STFT hop (onset + pitch)
 tolSec        = 0.05;  % onset match tolerance (s)
 minNoteDur    = 0.08;  % drop notes shorter than this (s)
 showOnsetPlot = false;
-umidStr       = "UMID:19301769";
 
 matlabDir  = fileparts(mfilename('fullpath'));
 rootDir    = fileparts(matlabDir);
 dataDir    = fullfile(rootDir, 'data');
 resultsDir = fullfile(rootDir, 'results');
 pyScript   = fullfile(rootDir, 'python', 'render_piano_roll.py');
+sheetScript = fullfile(rootDir, 'python', 'render_sheet_music.py');
 addpath(matlabDir);
 
 %% Select files
@@ -52,9 +52,6 @@ end
 
 %% Onset detection
 [onsetTimes, onsetInfo] = onset_detection(wavPath, showOnsetPlot);
-if showOnsetPlot
-    add_umid(gcf, umidStr);
-end
 
 %% Pitch detection
 pitchOut = freq_analysis(wavPath, struct( ...
@@ -123,7 +120,7 @@ else
 end
 
 %% Summary figure
-plot_summary(pitchOut, onsetTimes, estNotes, refNotes, [baseName wavExt], umidStr);
+plot_summary(pitchOut, onsetTimes, estNotes, refNotes, [baseName wavExt]);
 
 %% Export JSON
 if ~isfolder(resultsDir)
@@ -153,9 +150,23 @@ else
     axis image off;
 end
 
+%% Sheet music (Python)
+sheetPath = fullfile(resultsDir, [baseName '_sheet_music.png']);
+sheetCmd = sprintf('"%s" "%s" "%s" --out "%s"', find_python(), sheetScript, jsonPath, sheetPath);
+[sheetStatus, sheetOut] = system(sheetCmd);
+if sheetStatus ~= 0
+    warning('transcribe_main:sheetMusic', 'Sheet music failed:\n%s', sheetOut);
+    sheetPath = '';
+else
+    fprintf('%s', sheetOut);
+    figure('Name', 'Sheet music');
+    image(imread(sheetPath));
+    axis image off;
+end
+
 result = struct('wavPath', wavPath, 'midiPath', midiPath, 'onsetTimes', onsetTimes, ...
     'estNotes', estNotes, 'refNotes', refNotes, 'bpm', bpmVal, 'metrics', metrics, ...
-    'jsonPath', jsonPath, 'pngPath', pngPath);
+    'jsonPath', jsonPath, 'pngPath', pngPath, 'sheetPath', sheetPath);
 end
 
 %% ------------------------------------------------------------------------
@@ -257,7 +268,7 @@ if isnan(bpmVal) || bpmVal <= 0
 end
 end
 
-function plot_summary(pitchOut, onsetTimes, estNotes, refNotes, figTitle, umidStr)
+function plot_summary(pitchOut, onsetTimes, estNotes, refNotes, figTitle)
 fig = figure('Name', 'Transcription summary', 'Position', [100 100 1000 550]);
 imagesc(pitchOut.tFrames, pitchOut.midiAxis, pitchOut.Yh.');
 axis xy; colormap(fig, flipud(gray)); hold on;
@@ -286,13 +297,6 @@ if ~isempty(allPitch)
 end
 xlabel('Time (s)'); ylabel('Pitch');
 title(['Harmonic-summed spectrogram + detected notes: ' figTitle], 'Interpreter', 'none');
-add_umid(fig, umidStr);
-end
-
-function add_umid(fig, umidStr)
-figure(fig);
-annotation('textbox', [0.78 0 0.2 0.05], 'String', umidStr, ...
-    'EdgeColor', 'none', 'HorizontalAlignment', 'right');
 end
 
 function noteList = notes_to_struct(noteMat)

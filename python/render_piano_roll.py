@@ -12,7 +12,6 @@ from pathlib import Path
 
 import matplotlib
 
-UMID = "UMID:19301769"
 PITCH_CLASS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 NOTE_VALUES = {4.0: "whole", 3.0: "dotted half", 2.0: "half", 1.5: "dotted quarter",
                1.0: "quarter", 0.75: "dotted eighth", 0.5: "eighth",
@@ -96,7 +95,6 @@ def draw(est_q, ref_q, data, beats_per_bar, out_path, show):
         handles.append(Patch(fill=False, ec="tab:green", ls="--", label="MIDI reference"))
     ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1))
 
-    fig.text(0.99, 0.01, UMID, ha="right", va="bottom", fontsize=9)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
     fig.savefig(out_path, dpi=150)
     if show:

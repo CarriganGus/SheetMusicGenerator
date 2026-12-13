@@ -1,96 +1,115 @@
 # Sheet Music Generator
 
 EECS 351 (Digital Signal Processing) term project, University of Michigan.
+Project website: https://sites.google.com/umich.edu/music-transcriber/home
 
-Transcribes monophonic audio recordings into notes (onset, offset, pitch) using
-DSP techniques (STFT, spectral flux onset detection, harmonic summation), evaluates
-them against MIDI ground truth, and draws the result as a beat-quantized piano roll.
+Turns a piano recording (WAV) into notes (onset, offset, pitch) using DSP, scores the
+result against a MIDI ground truth, and draws it as a piano roll and as sheet music.
 
 ## Team
-- Gus Carrigan
-- _TBD_
-- _TBD_
-- _TBD_
+- Oliver Carrigan
+- Michael Mojeluk
+- Ben Farah
+- Joe Murphy
 
-## Requirements
-- MATLAB R2021a or newer (no toolboxes required; Signal Processing Toolbox is
-  used for an optional highpass filter if present)
-- Python 3 with matplotlib
+## Quick Demo (about 2 minutes)
 
-```
-pip install -r python/requirements.txt
-```
+**You need:** MATLAB R2021a+ with the Signal Processing Toolbox, and Python 3 with
+matplotlib (`py -m pip install -r python/requirements.txt` on Windows,
+`pip install -r python/requirements.txt` elsewhere).
 
-On Windows, if `python` opens the Microsoft Store, use `py` instead
-(e.g. `py -m pip install -r python/requirements.txt`).
+1. Open the project's Google Drive folder:
+   https://drive.google.com/drive/folders/1H5NcWzkLR54gMpExJXP9cK5Shc0P7yh1?usp=drive_link
+   Go to **Checkpoint WAV & MIDI files > Test Pieces** and download `furelise_120.wav` and
+   `furelise_120.mid`. If Drive bundles them into a zip, unzip it. Keep both files in the
+   **same folder** with their names unchanged, so the MIDI is found automatically.
+   (If your copy of this repo includes `data/audio/`, the same files are already in
+   `data/audio/` and `data/midi/`.)
+2. In MATLAB, open `matlab/transcribe_main.m` and press **Run**. If MATLAB asks, choose
+   **Change Folder**. You can also type `transcribe_main` in the Command Window from the
+   `matlab/` folder.
+3. A file browser opens. Pick the WAV.
+   - If a MIDI with the same name is in the WAV's folder (or in `data/midi/`), it is
+     used automatically for scoring.
+   - If not, a second browser asks for a MIDI. Press **Cancel** to skip scoring and just
+     transcribe.
+   - With no MIDI and no tempo in the filename (e.g. `song_100.wav`), you are asked for
+     the tempo in BPM.
+4. Three figures open:
+   - **Transcription summary:** spectrogram with detected notes (red), MIDI notes
+     (green dashed) and onsets (blue).
+   - **Piano roll:** detected notes rounded to a 16th-note grid, drawn over the MIDI.
+   - **Sheet music:** the detected notes on a treble, bass or grand staff.
 
-## How to Run
-### Full pipeline (MATLAB)
-From the `matlab/` folder:
+   Scores are printed in the Command Window, and every output is saved in `results/`.
 
-```matlab
-transcribe_main                                   % pick a WAV (and MIDI) with dialogs
-transcribe_main('../data/audio/scales/Cmaj_120_qrtr_asc.wav')       % MIDI auto-matched
-transcribe_main('my_recording.wav', '')           % no MIDI, skip evaluation
-```
-
-The matching MIDI is found automatically by base name (same folder as the WAV,
-or the matching subfolder of `data/midi/`). Tempo comes from the MIDI file, then
-from the filename (e.g. `_120_`), then a prompt.
-
-### Onset detection only (batch)
-```matlab
-test_onsets       % runs every WAV/MIDI pair in data/, writes results/onset_results.csv
-```
-
-### Piano roll only (Python)
-From the repo root, after `transcribe_main` has written a JSON file:
-```
-python python/render_piano_roll.py results/<name>_notes.json [--grid 0.25] [--show]
-```
-`--grid` is the quantization step in beats (0.25 = 16th note).
+Any WAV works, including the other scales and test pieces in the Drive folder. Without a
+MIDI you still get the transcription and sheet music, just no scores. If Python is
+missing, MATLAB prints a warning and skips the piano roll and sheet music, but everything
+else still runs.
 
 ## Pipeline
 | Step | File | What it does |
 |---|---|---|
 | Onsets | `matlab/onset_detection.m` | Log-compressed spectral flux, local-average enhancement, peak picking |
-| Pitch | `matlab/freq_analysis.m` | Long-window STFT, semitone pooling, harmonic summation, per-frame MIDI pitch |
-| Notes | `matlab/transcribe_main.m` | Splits audio at onsets; pitch = most common frame pitch after the attack |
-| Ground truth | `matlab/read_midi_notes.m` | Parses MIDI into `[onset, offset, pitch]` |
-| Scoring | `matlab/evaluate_onsets.m`, `matlab/evaluate_notes.m` | Onset and note-level precision / recall / F1 |
+| Pitch | `matlab/freq_analysis.m` | Zero-padded long-window STFT, semitone pooling, harmonic summation, per-pitch note tracking (polyphonic) using energy, fundamental strength and flux, with starts snapped to detected onsets and ends found from energy decay |
+| Notes | `matlab/transcribe_main.m` | Turns each pitch's on/off track into notes `[onset, offset, MIDI pitch]` |
+| Ground truth | `matlab/read_midi_notes.m` | Reads MIDI into the same note format, plus tempo and time signature |
+| Scoring | `matlab/evaluate_onsets.m`, `evaluate_notes.m`, `evaluate_offsets.m` | Onset, note and offset accuracy (see Evaluation) |
 | Piano roll | `python/render_piano_roll.py` | Converts seconds to beats, rounds to a grid, plots against the MIDI |
+| Sheet music | `python/render_sheet_music.py` | Same rounding, then draws notes, chords, rests, ties and accidentals on staff paper |
 
-Onset and pitch analysis share a 512-sample hop so their frames line up.
+## Other Ways to Run
+```matlab
+transcribe_main('../data/audio/furelise_120.wav')      % no dialogs, MIDI auto-matched
+transcribe_main('my_recording.wav', '')                % no dialogs, no scoring
+test_notes                                             % batch: every WAV/MIDI pair in data/
+test_onsets                                            % batch: onset detection only
+```
 
-## Outputs
-Written to `results/`:
-- `<name>_notes.json` - detected notes, MIDI notes, tempo, metrics
-- `<name>_piano_roll.png` - quantized piano roll
-- `onset_results.csv`, `onset_results_table.html` - batch onset results
+Python only, from the repo root, on any JSON a MATLAB run has written:
+```
+py python/render_sheet_music.py results/<name>_notes.json [--grid 0.25] [--clef auto|treble|bass|grand] [--show]
+py python/render_piano_roll.py  results/<name>_notes.json [--grid 0.25] [--show]
+```
+`--grid` is the rounding step in beats (0.25 = 16th note).
+
+## Outputs (`results/`)
+- `<name>_notes.json`: detected notes, MIDI notes, tempo, time signature, scores
+- `<name>_piano_roll.png`, `<name>_sheet_music.png`
+- `note_results.csv` / `.html` (from `test_notes`), `onset_results.csv` / `.html` (from `test_onsets`)
+
+## Evaluation
+- **Onsets:** a detected onset is correct if it is within +/-50 ms of a MIDI onset
+  (each MIDI onset can be matched once).
+- **Notes:** the onset is within +/-50 ms **and** the MIDI pitch matches exactly.
+- **Offsets** (for correct notes): within the larger of 50 ms or 20% of the MIDI note's length.
+- **Partial-credit score:** average of onset F1, pitch accuracy and offset accuracy.
+- **Strict accuracy:** notes with correct onset, pitch and offset, divided by
+  (MIDI notes + false detections).
+
+## Sheet Music Simplifications
+- Each staff has one rhythm. A note still held when the next note on its staff starts
+  is cut there (the piano roll shows the true lengths).
+- Sharps only, no key signature.
+- Flags instead of beams.
 
 ## Repository Layout
 ```
-matlab/       MATLAB implementation (entry point: transcribe_main.m)
-python/       Piano roll rendering
-data/audio/   WAV recordings, notes/ and scales/ (not tracked - see Data)
-data/midi/    MIDI ground truth, notes/ and scales/ (tracked)
-results/      Figures and evaluation output
-docs/         Report and website material
+matlab/            MATLAB code (entry point: transcribe_main.m)
+matlab/test_data/  Extra MIDI test files
+python/            Piano roll and sheet music drawing
+data/audio/        WAV recordings: notes/, scales/, furelise_120.wav
+data/midi/         Matching MIDI ground truth
+results/           Figures, JSON and score tables
+docs/              Report and website material
 ```
 
 ## Data
-Audio files are too large for the repo and are gitignored. Place WAV files in
-`data/audio/<category>/` with the same base name as their MIDI file in
-`data/midi/<category>/` (e.g. `scales/Cmaj_120_qrtr_asc.wav` <->
-`scales/Cmaj_120_qrtr_asc.mid`).
-
-Data sources: _TBD_
-
-## Evaluation
-- **Onsets:** a detected onset matches a MIDI onset within +/-50 ms
-  (one-to-one matching).
-- **Notes:** the onset is within +/-50 ms **and** the MIDI pitch matches exactly.
-  Pitch is rounded to the nearest semitone, so this is the same as a +/-50 cent
-  tolerance. Offsets are not scored.
-- Precision, recall and F1 are reported for both. Pitch accuracy on onset-matched
-  notes is also printed, which separates onset errors from pitch errors.
+- **Where to get it:** the full set of recordings (single notes, C major scales and test
+  pieces) with matching MIDI is in the Google Drive folder linked above. The audio is
+  about 35 MB and is not stored in git; the MIDI files are.
+- **Single notes, C major scales and Für Elise** (`furelise_120`): custom made by the
+  team, with matching MIDI ground truth.
+- **"Nostalgia Loop 2 - Beneath the Stars"** by silverillusionist, Freesound #881654:
+  https://freesound.org/s/881654/. No MIDI, so it is transcribed but not scored.
