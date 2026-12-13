@@ -1,16 +1,10 @@
 function result = transcribe_main(wavPath, midiPath)
-%TRANSCRIBE_MAIN WAV -> onsets + pitch -> notes -> evaluation -> piano roll
-%   result = transcribe_main                     % file pickers
-%   result = transcribe_main(wavPath)            % MIDI auto-matched if it exists
-%   result = transcribe_main(wavPath, midiPath)  % midiPath = '' skips evaluation
-%
-%   Notes are K x 3 [onset (s), offset (s), MIDI pitch], same as read_midi_notes.
-%   Results go to results/<name>_notes.json, then python/render_piano_roll.py
-%   quantizes them to a beat grid and saves results/<name>_piano_roll.png.
 
-hopLen        = 512;      % shared STFT hop (onset + pitch)
-tolSec        = 0.05;     % onset match tolerance (s)
-minNoteDur    = 0.08;     % drop notes shorter than this (s)
+
+
+hopLen        = 512;  % shared STFT hop (onset + pitch)
+tolSec        = 0.05;  % onset match tolerance (s)
+minNoteDur    = 0.08;  % drop notes shorter than this (s)
 showOnsetPlot = false;
 umidStr       = "UMID:19301769";
 
@@ -85,15 +79,39 @@ if hasRef
     [refNotes, midiInfo] = read_midi_notes(midiPath);
     onsetRes = evaluate_onsets(estNotes(:,1), refNotes(:,1), tolSec, true);
     noteRes  = evaluate_notes(estNotes, refNotes, tolSec, true);
+    
+    % Evaluate offsets
+    offsetRes = evaluate_offsets(estNotes, refNotes, noteRes.matchPairs);
+    
     pairIdx  = onsetRes.matchPairs;
     pitchAcc = mean(estNotes(pairIdx(:,1), 3) == refNotes(pairIdx(:,2), 3));
-    fprintf('Pitch accuracy on onset-matched notes: %.3f\n', pitchAcc);
+    % Overall transcription scores
+    partialScore = (onsetRes.f1 + pitchAcc + ...
+            offsetRes.accuracy) / 3;
+
+    strictAccuracy = offsetRes.numCorrect / ...
+        (noteRes.numRef + noteRes.FP);
+
+    fprintf('\n--- Overall Transcription Results ---\n');
+    fprintf('Partial-credit score: %.2f%%\n', 100*partialScore);
+    fprintf('Strict accuracy: %.2f%%\n', 100*strictAccuracy);
+
+    % Store evaluation metrics
     metrics = struct( ...
-        'onset', struct('precision', onsetRes.precision, 'recall', onsetRes.recall, ...
-                        'f1', onsetRes.f1, 'meanErr_ms', 1000*onsetRes.meanErr), ...
-        'note',  struct('precision', noteRes.precision, 'recall', noteRes.recall, ...
-                        'f1', noteRes.f1), ...
-        'pitchAcc', pitchAcc, 'tolSec', tolSec);
+        'onset', struct('precision', onsetRes.precision, ...
+                'recall', onsetRes.recall, ...
+                'f1', onsetRes.f1, ...
+                'meanErr_ms', 1000*onsetRes.meanErr), ...
+        'note', struct('precision', noteRes.precision, ...
+                'recall', noteRes.recall, ...
+                'f1', noteRes.f1), ...
+        'offset', struct('accuracy', offsetRes.accuracy, ...
+                'meanErr_ms', 1000*offsetRes.meanErr, ...
+                'meanAbsErr_ms', 1000*offsetRes.meanAbsErr, ...
+                'maxAbsErr_ms', 1000*offsetRes.maxAbsErr), ...
+        'partialScore', partialScore, ...
+        'strictAccuracy', strictAccuracy, ...
+        'tolSec', tolSec);
 end
 
 %% Tempo and meter

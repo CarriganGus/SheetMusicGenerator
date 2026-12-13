@@ -4,21 +4,23 @@ function out = freq_analysis(x, fs, opts)
 %% 0. Input handling: filename or raw samples
     if ischar(x) || isstring(x)
         if nargin >= 2 && isstruct(fs)
-            opts = fs;                       % freq_analysis('file.wav', opts)
+            opts = fs;  % freq_analysis('file.wav', opts)
         else
             opts = struct();
         end
-        [x, fs] = audioread(char(x));        % read the WAV file
+        [x, fs] = audioread(char(x));  % read the WAV file
     elseif nargin < 3
         opts = struct();
     end
     if size(x, 2) > 1
-        x = mean(x, 2);                      % stereo -> mono
+        x = mean(x, 2);  % stereo -> mono
     end
     x = x(:);
     p = setDefaults(opts, fs);
 
-    %% 1. Highpass filter (zero-phase so timing is not shifted)
+
+
+%% 1. Highpass filter (zero phase so timing is not shifted)
     if ~isempty(p.hpCutoff)
         try
             [bh, ah] = butter(4, p.hpCutoff/(fs/2), 'high');
@@ -29,7 +31,9 @@ function out = freq_analysis(x, fs, opts)
         end
     end
 
-    %% 2-3. Zero-padded long-window STFT
+
+
+%% 2-3. Zero-padded long-window STFT
     N    = p.N;
     H    = p.H;
     Nfft = p.zpFactor * N;
@@ -37,7 +41,7 @@ function out = freq_analysis(x, fs, opts)
 
     xp        = [zeros(N/2, 1); x; zeros(N, 1)];
     numFrames = floor(length(x)/H) + 1;
-    w         = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);      % periodic Hann (no toolbox needed)
+    w         = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);  % periodic Hann (no toolbox needed)
 
     X = zeros(numFrames, nBins);
     for m = 0:numFrames-1
@@ -48,22 +52,26 @@ function out = freq_analysis(x, fs, opts)
     tFrames = (0:numFrames-1)' * H / fs;
     fk      = (0:nBins-1) * fs / Nfft;
 
-    %% 4. Semitone pooling:  P(b) = {k : Bin(f_k) = b},  Bin(f) = floor(12*log2(f/440)+69.5)
+
+
+%% 4. Semitone pooling:  P(b) = {k : Bin(f_k) = b},  Bin(f) = floor(12*log2(f/440)+69.5)
     fLo   = 440 * 2.^((p.minMidi - 0.5 - 69)/12);
     fHi   = 440 * 2.^((p.maxMidi + 0.5 - 69)/12);
     kIdx  = find(fk >= fLo & fk < fHi);
     bMidi = floor(12*log2(fk(kIdx)/440) + 69.5);
     nb    = p.maxMidi - p.minMidi + 1;
-    bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);  % clamp for floating-point edge cases
+    bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);  % clamp for floating point edge cases
 
     Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));   % nb x K
-    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';                       % numFrames x nb
+    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';   % numFrames x nb
 
-    %% 5. Log compression + harmonic summation
+
+
+%% 5. Log compression + harmonic summation
     Yn = Y_LF / max(max(Y_LF(:)), eps);
     Yc = log(1 + p.gammaLog * Yn);
 
-    shifts = round(12*log2(1:p.Nh));                  % [0 12 19 24 28 ...]
+    shifts = round(12*log2(1:p.Nh));
     Ypad   = [Yc, zeros(numFrames, max(shifts))];
     Yh     = zeros(size(Yc));
     for h = 1:p.Nh
@@ -71,8 +79,8 @@ function out = freq_analysis(x, fs, opts)
     end
 
 
-%% 6. Polyphonic pitch detection
 
+%% 6. Polyphonic pitch detection
 frameEnergy = sum(Y_LF, 2);
 voiced = frameEnergy > p.gateRel * max(frameEnergy);
 
@@ -84,8 +92,8 @@ midiNotes = cell(numFrames, 1);
 % Detection parameters
 relativeThreshold = 0.65;
 fundamentalThreshold = 0.30;
-onsetThreshold = 0.20;
-continuationThreshold = 0.20;
+onsetThreshold = 0.2;
+continuationThreshold = 0.01;
 releaseFrames = 2;
 
 % Note tracking variables
@@ -97,7 +105,7 @@ noteStarts = nan(numFrames, nb);
 lastOnset = nan(1, nb);
 
 
-% Comment Later
+% Assigns Onsets that were detected by onset_detection.m
 onsetTolerance = 0.05;
 
 nearestOnset = nan(numFrames, 1);
@@ -115,7 +123,7 @@ end
 nearOnset = ~isnan(nearestOnset);
 
 
-% Per-note positive spectral flux
+% Per note positive spectral flux
 Yflux = max(0, diff([zeros(1, nb); Yh], 1, 1));
 
 for i = 1:numFrames
@@ -135,15 +143,15 @@ for i = 1:numFrames
     isPeak(locs) = true;
 
     % Include strong neighboring notes
-    %for k = locs(:).'
-        %neighbors = [k-1, k+1];
-        %neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
+    for k = locs(:).'
+        neighbors = [k-1, k+1];
+        neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
 
         
-        %strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
+        strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
 
-        %isPeak(neighbors(strongNeighbors)) = true;
-    %end
+        isPeak(neighbors(strongNeighbors)) = true;
+    end
 
     % Conditions for detecting new notes
     isStrong = yh >= relativeThreshold * max(yh);
@@ -172,14 +180,16 @@ for i = 1:numFrames
 
     risingEnergy(~activeNotes | ~isRising) = 0;
 
-% Assign onset times
+    % Assign onset times
     if nearOnset(i)
+
+        fundamentalRise = Y_LF(i,:) > 1.2 * Y_LF(max(1,i-3),:);
 
         repeatedNotes = activeNotes ...
             & risingEnergy >= 3 ...
             & isStrong ...
             & hasFundamental ...
-            & hasOnset ...
+            & fundamentalRise ...
             & voiced(i) ...
             & lastOnset ~= nearestOnset(i);
 
@@ -194,15 +204,30 @@ for i = 1:numFrames
 
     end
 
-    
     activeNotes(newNotes) = true;
 
+%% Determining Offset
     % Track maximum energy of each active note
     peakEnergy(activeNotes) = max( ...
-        peakEnergy(activeNotes), yh(activeNotes));
+        peakEnergy(activeNotes), Y_LF(i,activeNotes));
 
-    % Check whether each active note has decayed
-    isWeak = yh < continuationThreshold * peakEnergy;
+    % Compare energy over the previous 40 ms
+    lookback = 4;
+
+    previousEnergy = Y_LF(max(1,i-lookback),:);
+    currentEnergy = Y_LF(i,:);
+
+    % Relative decrease in energy
+    relativeDecay = max(0, previousEnergy-currentEnergy) ...
+        ./ (previousEnergy + eps);  % eps is to prevent dividing by zero
+
+    % Detect rapid energy decrease
+    isRapidDecay = relativeDecay > 0.502;  % can adjust the value
+
+    % Helps deactivate notes that gradually become silent
+    isSilent = currentEnergy < 0.00001 * peakEnergy;
+
+    isWeak = isRapidDecay | isSilent;
 
     % Count consecutive weak frames
     lowEnergyCount(activeNotes & isWeak) = ...
@@ -245,7 +270,7 @@ end
 
 function p = setDefaults(opts, fs)
     d.N        = 4096;
-    d.H        = round(fs/100);     % 441 at 44.1 kHz; override to match the onset STFT
+    d.H        = round(fs/100);
     d.zpFactor = 4;
     d.Nh       = 5;
     d.gammaLog = 1000;
