@@ -7,9 +7,8 @@ Usage:
 Input is the JSON written by matlab/transcribe_main.m. Notes are quantized with the
 same code as render_piano_roll.py, then drawn with matplotlib only.
 
-Simplifications: each staff holds one rhythm (a note still sounding at the next onset
-in its staff is cut there; the piano roll keeps the true lengths), sharps only with
-no key signature, and flags instead of beams.
+Each staff uses one rhythm, with ties preserving notes across changes in the chord.
+The renderer uses sharps without a key signature and flags instead of beams.
 """
 import argparse
 import json
@@ -94,17 +93,29 @@ def pick_staves(ticks, mode):
 
 
 def to_chords(ticks):
-    """Group by start; each chord lasts until its longest note ends or the next onset."""
-    groups = {}
+    """Split at note starts and ends, tracking pitches held across each split."""
+    starts = {}
+    boundaries = set()
     for start, end, midi in ticks:
-        groups.setdefault(start, {})[midi] = end
-    starts = sorted(groups)
+        starts.setdefault(start, {})[midi] = end
+        boundaries.update((start, end))
+
+    active = {}
     chords = []
-    for idx, start in enumerate(starts):
-        end = max(groups[start].values())
-        if idx + 1 < len(starts):
-            end = min(end, starts[idx + 1])
-        chords.append((start, end, sorted(groups[start])))
+    points = sorted(boundaries)
+    for start, end in zip(points, points[1:]):
+        attacks = starts.get(start, {})
+        active = {midi: release for midi, release in active.items() if release > start}
+        held = active.keys() - attacks.keys()
+        active.update(attacks)
+        if not active:
+            continue
+        if chords and chords[-1][1] == start and held == active.keys() == set(chords[-1][2]):
+            # A same-pitch retrigger can supersede an end boundary.
+            previous_start, _, pitches, incoming = chords[-1]
+            chords[-1] = (previous_start, end, pitches, incoming)
+        else:
+            chords.append((start, end, sorted(active), held))
     return chords
 
 
@@ -143,17 +154,17 @@ def make_pieces(chords, staff, bar_ticks, n_bars, grid):
                if d >= grid and abs(d / grid - round(d / grid)) < 1e-9]
     rest_allowed = [int(round(d / grid)) for d in BASE_VALUES if d >= grid]
     events, pos = [], 0
-    for start, end, pitches in chords:
+    for start, end, pitches, held in chords:
         if start > pos:
-            events.append((pos, start, None))
-        events.append((start, end, pitches))
+            events.append((pos, start, None, set()))
+        events.append((start, end, pitches, held))
         pos = end
     if pos < n_bars * bar_ticks:
-        events.append((pos, n_bars * bar_ticks, None))
+        events.append((pos, n_bars * bar_ticks, None, set()))
 
     pieces = []
-    for start, end, pitches in events:
-        chain, pos = [], start
+    for start, end, pitches, held in events:
+        pos = start
         while pos < end:
             bar = pos // bar_ticks
             seg_end = min(end, (bar + 1) * bar_ticks)
@@ -166,16 +177,16 @@ def make_pieces(chords, staff, bar_ticks, n_bars, grid):
             for length in lengths:
                 piece = {"staff": staff, "bar": bar, "start": pos, "len": length,
                          "pitches": pitches, "whole_bar": pitches is None and full_bar,
-                         "tie_to": None, "tied_from": False, "accs": {}}
+                         "tie_to": None, "tied_from": held, "accs": {}}
                 if not piece["whole_bar"]:
                     piece["value"], piece["dotted"] = note_value(length * grid)
-                (chain if pitches else pieces).append(piece)
+                if held:
+                    pieces[-1]["tie_to"] = piece
+                pieces.append(piece)
+                if pitches:
+                    held = set(pitches)
                 pos += length
-        for first, second in zip(chain, chain[1:]):
-            first["tie_to"] = second
-            second["tied_from"] = True
-        pieces.extend(chain)
-    return sorted(pieces, key=lambda p: p["start"])
+    return pieces
 
 
 def staff_step(midi):
@@ -188,9 +199,11 @@ def mark_accidentals(pieces):
     for piece in pieces:
         if piece["bar"] != bar:
             state, bar = {}, piece["bar"]
-        if not piece["pitches"] or piece["tied_from"]:
+        if not piece["pitches"]:
             continue
         for midi in piece["pitches"]:
+            if midi in piece["tied_from"]:
+                continue
             step = staff_step(midi)
             want = "sharp" if IS_SHARP[midi % 12] else "natural"
             if state.get(step, "natural") != want:
@@ -638,7 +651,11 @@ def render(data, grid, clef_mode, out_path, show):
         s1, s2 = bar_sys[piece["bar"]], bar_sys[nxt["bar"]]
         base1 = sys_bases[s1][piece["staff"]]
         base2 = sys_bases[s2][nxt["staff"]]
-        for head, head2 in zip(piece["heads"], nxt["heads"]):
+        next_heads = {head["midi"]: head for head in nxt["heads"]}
+        for head in piece["heads"]:
+            if head["midi"] not in nxt["tied_from"]:
+                continue
+            head2 = next_heads[head["midi"]]
             sgn = tie_side(piece, head)
             x1 = piece["x"] + max(h["dx"] for h in piece["heads"]) + HEAD_W / 2 + 0.1
             if piece["dotted"]:
@@ -671,8 +688,10 @@ def listing(clefs, pieces, n_bars):
                     tokens.append("rest(bar)")
                     continue
                 code = VALUE_CODES[p["value"]] + ("." if p["dotted"] else "")
-                name = "+".join(midi_name(m) for m in p["pitches"]) if p["pitches"] else "rest"
-                tokens.append(f"{name}({code}){'~' if p['tie_to'] else ''}")
+                tied = p["tie_to"]["tied_from"] if p["tie_to"] else set()
+                name = "+".join(midi_name(m) + ("~" if m in tied else "")
+                for m in p["pitches"]) if p["pitches"] else "rest"
+                tokens.append(f"{name}({code})")
             text = " ".join(tokens)
             parts.append(f"{labels[clef]}: {text}" if len(clefs) > 1 else text)
         lines.append(f"  Bar {b + 1:>3} | " + " | ".join(parts))
