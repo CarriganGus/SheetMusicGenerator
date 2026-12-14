@@ -1,5 +1,8 @@
 function out = freq_analysis(x, fs, opts)
 
+% We use a long STFT window to find which notes are playing in each frame.
+% Nearby onsets help us tell when a note starts or is played again.
+% We track each note's energy to decide when it ends.
 
 %% 0. Input handling: filename or raw samples
     if ischar(x) || isstring(x)
@@ -41,7 +44,7 @@ function out = freq_analysis(x, fs, opts)
 
     xp        = [zeros(N/2, 1); x; zeros(N, 1)];
     numFrames = floor(length(x)/H) + 1;
-    w         = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);  % periodic Hann (no toolbox needed)
+    w         = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);
 
     X = zeros(numFrames, nBins);
     for m = 0:numFrames-1
@@ -54,18 +57,17 @@ function out = freq_analysis(x, fs, opts)
 
 
 
-%% 4. Semitone pooling:  P(b) = {k : Bin(f_k) = b},  Bin(f) = floor(12*log2(f/440)+69.5)
-    
+%% 4. Add up FFT power for each semitone
     analysisMaxMidi = p.maxMidi + round(12*log2(p.Nh));
     fLo   = 440 * 2.^((p.minMidi - 0.5 - 69)/12);
     fHi = 440 * 2.^((analysisMaxMidi + 0.5 - 69)/12);
     kIdx  = find(fk >= fLo & fk < fHi);
     bMidi = floor(12*log2(fk(kIdx)/440) + 69.5);
     nb = analysisMaxMidi - p.minMidi + 1;
-    bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);  % clamp for floating point edge cases
+    bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);
 
-    Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));   % nb x K
-    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';   % numFrames x nb
+    Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));
+    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';
 
 
 %% 5. Log compression + harmonic summation
@@ -113,7 +115,7 @@ noteStarts = nan(numFrames, nb);
 lastOnset = nan(1, nb);
 
 
-% Assigns Onsets that were detected by onset_detection.m
+% Find the closest detected onset within 50 ms of each frame.
 onsetTolerance = 0.05;
 
 nearestOnset = nan(numFrames, 1);
@@ -215,7 +217,7 @@ for i = 1:numFrames
     activeNotes(newNotes) = true;
 
 %% Determining Offset
-    % Track maximum energy of each active note
+    % End a note if its energy keeps dropping quickly or stays near zero.
     peakEnergy(activeNotes) = max( ...
         peakEnergy(activeNotes), Y_LF(i,activeNotes));
 

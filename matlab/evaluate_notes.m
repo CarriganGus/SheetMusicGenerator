@@ -1,14 +1,8 @@
 function results = evaluate_notes(estNotes, refNotes, tolSec, verbose)
-%EVALUATE_NOTES Note-level scoring: onset within tolerance AND same pitch
-%   results = evaluate_notes(estNotes, refNotes)
-%   results = evaluate_notes(estNotes, refNotes, tolSec, verbose)
-%
-%   estNotes, refNotes - K x 3 [onset (s), offset (s), MIDI pitch]
-%   tolSec  - onset tolerance in seconds (default 0.05)
-%   verbose - print a summary (default true)
-%
-%   Pitch is semitone-quantized, so +/-50 cents is an exact MIDI match.
-%   Greedy one-to-one matching on onset error, same as evaluate_onsets.
+
+% A note counts as a match if it starts within the time tolerance
+% and has the same MIDI pitch.
+% Each row is [onset time (s), offset time (s), MIDI pitch].
 
 if nargin < 3 || isempty(tolSec)
     tolSec = 0.05;
@@ -20,7 +14,7 @@ numDet = size(estNotes, 1);
 numRef = size(refNotes, 1);
 
 %% Greedy one-to-one matching
-onsetErr = estNotes(:,1) - refNotes(:,1).';      % numDet x numRef
+onsetErr = estNotes(:,1) - refNotes(:,1).';
 pitchHit = estNotes(:,3) == refNotes(:,3).';
 candIdx  = find(abs(onsetErr) <= tolSec & pitchHit);
 [~, sortOrd] = sort(abs(onsetErr(candIdx)));
@@ -28,7 +22,7 @@ candIdx = candIdx(sortOrd);
 
 detUsed = false(numDet, 1);
 refUsed = false(numRef, 1);
-matchPairs = zeros(0, 2);                        % [detIdx, refIdx]
+matchPairs = zeros(0, 2);
 for c = 1:numel(candIdx)
     [dIdx, rIdx] = ind2sub(size(onsetErr), candIdx(c));
     if ~detUsed(dIdx) && ~refUsed(rIdx)

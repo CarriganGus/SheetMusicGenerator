@@ -1,6 +1,4 @@
-%% run_on_wav.m
-% Reads a WAV file, runs freq_analysis, plots the results, and prints a rough
-% note list. Put this file, freq_analysis.m, and your WAV in the same folder.
+% Change wavFile to test a different recording.
 
 clear; clc; close all;
 
@@ -100,7 +98,7 @@ for k = 1:nb
 
     for j = 1:numel(starts)
 
-        % Actual assigned onset timestamp
+        % Actual assigned onset
         t0 = out.noteStarts(starts(j), k);
 
         % Find the next deactivation of this pitch
@@ -109,7 +107,7 @@ for k = 1:nb
         t1 = min(out.tFrames(endFrame) + hopTime, ...
                  length(x)/fs);
 
-        % End the note early if it is struck again
+        % End the note early if it's struck again
         if j < numel(starts)
             t1 = min(t1, out.noteStarts(starts(j+1), k));
         end
@@ -144,65 +142,26 @@ for i = 1:size(noteList, 1)
 end
 
 
-%% ------------------------- Local functions (must stay at the end of the script) -------------------------
+%% Local functions (must stay at the end of the script)
 
 function out = freq_analysis(x, fs, opts)
-%FREQ_ANALYSIS  Long-window STFT pitch analysis (frequency section only).
-%
-%   out = freq_analysis('song.wav')          % reads the WAV file for you
-%   out = freq_analysis('song.wav', opts)
-%   out = freq_analysis(x, fs)               % or pass samples directly
-%   out = freq_analysis(x, fs, opts)
-%
-%   Steps (per the "Frequency" and "Segment Notes" sections of the write-up):
-%     1. optional highpass filter
-%     2. zero-pad N/2 so frame m is centered at t_m = m*H/fs
-%     3. long-window STFT
-%     4. semitone pooling   Y_LF(n,b) = sum_{k in P(b)} |X(n,k)|^2
-%     5. log compression + harmonic summation
-%     6. per-frame MIDI pitch = argmax_b Y~(n,b)
-%
-%   Inputs
-%     x     audio vector (mono)
-%     fs    sampling rate (Hz)
-%     opts  (optional) struct; any field can be omitted:
-%           N          window length                    [4096]
-%           H          hop in samples                   [round(fs/100) = 441 @ 44.1k]
-%                      ** must equal the hop used by the onset STFT **
-%           zpFactor   Nfft = zpFactor*N                [4]  (1 = exactly as in report)
-%           Nh         harmonics in harmonic summation  [5]
-%           gammaLog   log-compression factor (>1)      [1000]
-%           hpCutoff   highpass cutoff Hz ([] = off)    [60]
-%           minMidi    lowest pitch searched            [36]  (C2)
-%           maxMidi    highest pitch searched           [96]  (C7)
-%           gateRel    voiced if energy > gateRel*max   [0.02]
-%           keepSTFT   return the full complex STFT     [true]
-%
-%   Output struct "out"
-%     tFrames    numFrames x 1   frame times (s), t_m = m*H/fs   <- shared time grid
-%     midiAxis   1 x nb          MIDI number for each semitone column
-%     Y_LF       numFrames x nb  semitone-pooled power spectrogram
-%     Yc         numFrames x nb  log-compressed Y_LF
-%     Yh         numFrames x nb  harmonic-summed salience Y~
-%     midiFrame  numFrames x 1   detected MIDI pitch (NaN where unvoiced)
-%     f0Hz       numFrames x 1   detected f0 in Hz (NaN where unvoiced)
-%     voiced     numFrames x 1   logical gate
-%     X, fk      full STFT (numFrames x nBins) and bin frequencies (Hz), if keepSTFT
-%     params     the parameters actually used (for logging / merging)
+% Use a longer STFT window to find which pitches are playing in each frame.
+% Use nearby onsets to help decide when notes start or repeat.
+% Pass a WAV path or audio samples with their sample rate.
 
     %% 0. Input handling: filename or raw samples
     if ischar(x) || isstring(x)
         if nargin >= 2 && isstruct(fs)
-            opts = fs;                       % freq_analysis('file.wav', opts)
+            opts = fs;
         else
             opts = struct();
         end
-        [x, fs] = audioread(char(x));        % read the WAV file
+        [x, fs] = audioread(char(x));  % read the WAV file
     elseif nargin < 3
         opts = struct();
     end
     if size(x, 2) > 1
-        x = mean(x, 2);                      % stereo -> mono
+        x = mean(x, 2);  % stereo -> mono
     end
     x = x(:);
     p = setDefaults(opts, fs);
@@ -219,14 +178,14 @@ function out = freq_analysis(x, fs, opts)
     end
 
     %% 2-3. Zero-padded long-window STFT
-    N    = p.N;
-    H    = p.H;
+    N = p.N;
+    H = p.H;
     Nfft = p.zpFactor * N;
     nBins = Nfft/2 + 1;
 
-    xp        = [zeros(N/2, 1); x; zeros(N, 1)];
+    xp = [zeros(N/2, 1); x; zeros(N, 1)];
     numFrames = floor(length(x)/H) + 1;
-    w         = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);      % periodic Hann (no toolbox needed)
+    w = 0.5 - 0.5*cos(2*pi*(0:N-1)'/N);
 
     X = zeros(numFrames, nBins);
     for m = 0:numFrames-1
@@ -237,31 +196,30 @@ function out = freq_analysis(x, fs, opts)
     tFrames = (0:numFrames-1)' * H / fs;
     fk      = (0:nBins-1) * fs / Nfft;
 
-    %% 4. Semitone pooling:  P(b) = {k : Bin(f_k) = b},  Bin(f) = floor(12*log2(f/440)+69.5)
-    fLo   = 440 * 2.^((p.minMidi - 0.5 - 69)/12);
-    fHi   = 440 * 2.^((p.maxMidi + 0.5 - 69)/12);
-    kIdx  = find(fk >= fLo & fk < fHi);
+    %% 4. Add up FFT power for each semitone
+    fLo = 440 * 2.^((p.minMidi - 0.5 - 69)/12);
+    fHi = 440 * 2.^((p.maxMidi + 0.5 - 69)/12);
+    kIdx = find(fk >= fLo & fk < fHi);
     bMidi = floor(12*log2(fk(kIdx)/440) + 69.5);
-    nb    = p.maxMidi - p.minMidi + 1;
-    bIdx  = min(max(bMidi - p.minMidi + 1, 1), nb);  % clamp for floating-point edge cases
+    nb = p.maxMidi - p.minMidi + 1;
+    bIdx = min(max(bMidi - p.minMidi + 1, 1), nb);
 
-    Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));   % nb x K
-    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';                       % numFrames x nb
+    Pmat = sparse(bIdx, 1:numel(kIdx), 1, nb, numel(kIdx));
+    Y_LF = abs(X(:, kIdx)).^2 * Pmat.';
 
     %% 5. Log compression + harmonic summation
     Yn = Y_LF / max(max(Y_LF(:)), eps);
     Yc = log(1 + p.gammaLog * Yn);
 
-    shifts = round(12*log2(1:p.Nh));                  % [0 12 19 24 28 ...]
-    Ypad   = [Yc, zeros(numFrames, max(shifts))];
-    Yh     = zeros(size(Yc));
+    shifts = round(12*log2(1:p.Nh));
+    Ypad = [Yc, zeros(numFrames, max(shifts))];
+    Yh = zeros(size(Yc));
     for h = 1:p.Nh
         Yh = Yh + Ypad(:, (1:nb) + shifts(h));
     end
 
 
 %% 6. Polyphonic pitch detection
-
 frameEnergy = sum(Y_LF, 2);
 voiced = frameEnergy > p.gateRel * max(frameEnergy);
 
@@ -286,7 +244,7 @@ noteStarts = nan(numFrames, nb);
 lastOnset = nan(1, nb);
 
 
-% Comment Later
+% Find the closest detected onset within 50 ms of each frame.
 onsetTolerance = 0.05;
 
 nearestOnset = nan(numFrames, 1);
@@ -323,18 +281,18 @@ for i = 1:numFrames
     isPeak = false(1, nb);
     isPeak(locs) = true;
 
-    % Include strong neighboring notes
-    %for k = locs(:).'
-        %neighbors = [k-1, k+1];
-        %neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
+    Include strong neighboring notes
+    for k = locs(:).'
+        neighbors = [k-1, k+1];
+        neighbors = neighbors(neighbors >= 1 & neighbors <= nb);
 
         
-        %strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
+        strongNeighbors = yh(neighbors) >= 0.8 * yh(k);
 
-        %isPeak(neighbors(strongNeighbors)) = true;
-    %end
+        isPeak(neighbors(strongNeighbors)) = true;
+    end
 
-    % Conditions for detecting new notes
+    % Look for strong pitches with a fundamental and signs of an attack.
     isStrong = yh >= relativeThreshold * max(yh);
 
     hasFundamental = yc >= fundamentalThreshold * max(yc);
@@ -361,7 +319,9 @@ for i = 1:numFrames
 
     risingEnergy(~activeNotes | ~isRising) = 0;
 
-% Assign onset times
+
+    % Use the nearby onset time when available.
+    % Otherwise use the frame time for new notes.
     if nearOnset(i)
 
         repeatedNotes = activeNotes ...
@@ -386,20 +346,17 @@ for i = 1:numFrames
     
     activeNotes(newNotes) = true;
 
-    % Track maximum energy of each active note
+    % End a note after two frames below 20% of its peak score.
     peakEnergy(activeNotes) = max( ...
         peakEnergy(activeNotes), yh(activeNotes));
 
-    % Check whether each active note has decayed
     isWeak = yh < continuationThreshold * peakEnergy;
 
-    % Count consecutive weak frames
     lowEnergyCount(activeNotes & isWeak) = ...
         lowEnergyCount(activeNotes & isWeak) + 1;
 
     lowEnergyCount(~isWeak) = 0;
 
-    % Deactivate notes that have ended
     endedNotes = activeNotes & ...
                  lowEnergyCount >= releaseFrames;
 
@@ -434,7 +391,7 @@ end
 
 function p = setDefaults(opts, fs)
     d.N        = 4096;
-    d.H        = round(fs/100);     % 441 at 44.1 kHz; override to match the onset STFT
+    d.H        = round(fs/100);  % 441 at 44.1 kHz; override to match the onset STFT
     d.zpFactor = 4;
     d.Nh       = 5;
     d.gammaLog = 1000;

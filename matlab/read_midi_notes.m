@@ -1,10 +1,8 @@
 function [refNotes, midiInfo] = read_midi_notes(midiFile)
-%READ_MIDI_NOTES Parse a Standard MIDI File into a note matrix
-%   [refNotes, midiInfo] = read_midi_notes(midiFile)
-%
-%   refNotes - K x 3 [onset (s), offset (s), MIDI pitch], sorted by onset
-%   midiInfo - struct: format, ticksPerQuarter, bpm, timeSig, tempoMap
-%   Channel 10 (drums) is ignored.
+
+% We read the MIDI file to get the reference notes in order of when they start.
+% Each row is [onset time (s), offset time (s), MIDI pitch].
+% We skip channel 10 because it's used for drums.
 
 if ~isfile(midiFile)
     error('read_midi_notes:fileNotFound', 'File not found: %s', midiFile);
@@ -46,24 +44,24 @@ for trk = 1:numTracks
         absTick = absTick + deltaTick;
         statByte = midiBytes(bytePos);
 
-        if statByte == 255                                % meta event
+        if statByte == 255    % meta event
             metaType = midiBytes(bytePos+1);
             [metaLen, bytePos] = readVLQ(midiBytes, bytePos+2);
             metaData = midiBytes(bytePos:bytePos+metaLen-1);
             bytePos  = bytePos + metaLen;
-            if metaType == 81                             % set tempo
+            if metaType == 81  % set tempo
                 tempoEvents(end+1, :) = [absTick, bigEndian(metaData)]; %#ok<AGROW>
-            elseif metaType == 88 && isempty(timeSig)     % time signature
+            elseif metaType == 88 && isempty(timeSig)   % time signature
                 timeSig = [metaData(1), 2^metaData(2)];
-            elseif metaType == 47                         % end of track
+            elseif metaType == 47   % end of track
                 break
             end
 
-        elseif statByte == 240 || statByte == 247         % sysex
+        elseif statByte == 240 || statByte == 247
             [sysLen, bytePos] = readVLQ(midiBytes, bytePos+1);
             bytePos = bytePos + sysLen;
 
-        else                                              % channel event
+        else
             if statByte >= 128
                 runStatus = statByte;
                 bytePos = bytePos + 1;
@@ -79,7 +77,7 @@ for trk = 1:numTracks
                 if channel ~= 10
                     noteEvents(end+1, :) = [absTick, evType == 9 && velocity > 0, pitch, channel]; %#ok<AGROW>
                 end
-            elseif evType == 12 || evType == 13           % program change, channel pressure
+            elseif evType == 12 || evType == 13
                 bytePos = bytePos + 1;
             else
                 bytePos = bytePos + 2;
@@ -98,10 +96,11 @@ if isempty(timeSig)
     timeSig = [4 4];
 end
 
-%% Pair note-ons with note-offs (offs first at equal ticks for repeated notes)
+%% Match note starts and ends
+% and handle note-offs first if two events happen at the same tick.
 noteEvents = sortrows(noteEvents, [1 2]);
 openOnTick = nan(16, 128);
-noteTicks  = zeros(0, 3);    % [onTick, offTick, pitch]
+noteTicks  = zeros(0, 3);  % [onTick, offTick, pitch]
 for ev = 1:size(noteEvents, 1)
     evTick = noteEvents(ev,1);
     chIdx  = noteEvents(ev,4);
@@ -131,7 +130,7 @@ refNotes = sortrows(refNotes, [1 3]);
 midiInfo = struct('format', midiFormat, 'ticksPerQuarter', ticksPerQ, ...
     'bpm', 60e6 / tempoEvents(1,2), 'timeSig', timeSig, ...
     'tempoMap', [tempoEvents(:,1), ticksToSec(tempoEvents(:,1), tempoEvents, ticksPerQ), ...
-                 60e6 ./ tempoEvents(:,2)]);   % [tick, sec, BPM]
+                 60e6 ./ tempoEvents(:,2)]);  % [tick, sec, BPM]
 end
 
 function secVals = ticksToSec(tickVals, tempoEvents, ticksPerQ)

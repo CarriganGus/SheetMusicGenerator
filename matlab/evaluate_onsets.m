@@ -1,14 +1,7 @@
 function results = evaluate_onsets(detOnsets, refOnsets, tolSec, verbose)
-%EVALUATE_ONSETS Score detected onsets against reference (MIDI) onsets
-%   results = evaluate_onsets(detOnsets, refOnsets)
-%   results = evaluate_onsets(detOnsets, refOnsets, tolSec, verbose)
-%
-%   detOnsets, refOnsets - onset times (s)
-%   tolSec  - match tolerance in seconds (default 0.05)
-%   verbose - print a summary (default true)
-%
-%   One-to-one greedy matching: closest pairs within tolerance are matched
-%   first, and each onset can be used at most once.
+
+% We match detected note starts to MIDI note starts within 50 ms by default.
+% All times are in seconds.
 
 if nargin < 3 || isempty(tolSec)
     tolSec = 0.05;
@@ -21,15 +14,15 @@ refOnsets = refOnsets(:);
 numDet = numel(detOnsets);
 numRef = numel(refOnsets);
 
-%% Greedy one-to-one matching
-errMat = detOnsets - refOnsets.';            % numDet x numRef
+% Match the closest pairs first and use each onset only once.
+errMat = detOnsets - refOnsets.';
 candIdx = find(abs(errMat) <= tolSec);
 [~, sortOrd] = sort(abs(errMat(candIdx)));
 candIdx = candIdx(sortOrd);
 
 detUsed = false(numDet, 1);
 refUsed = false(numRef, 1);
-matchPairs = zeros(0, 2);                    % [detIdx, refIdx]
+matchPairs = zeros(0, 2);   % [detIdx, refIdx]
 for c = 1:numel(candIdx)
     [dIdx, rIdx] = ind2sub(size(errMat), candIdx(c));
     if ~detUsed(dIdx) && ~refUsed(rIdx)
@@ -69,6 +62,8 @@ results = struct('numDet', numDet, 'numRef', numRef, ...
     'falsePosIdx', find(~detUsed), 'missedRefIdx', find(~refUsed), ...
     'tolSec', tolSec);
 
+
+% Print Results
 if verbose
     fprintf('Onsets: %d detected, %d reference | TP %d  FP %d  FN %d\n', ...
         numDet, numRef, numTP, numFP, numFN);

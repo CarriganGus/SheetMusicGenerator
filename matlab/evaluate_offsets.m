@@ -1,19 +1,18 @@
 function results = evaluate_offsets(estNotes, refNotes, matchPairs)
 
-% Extract matched notes
+% We only check offsets for notes that already matched.
+% The detected note has to end within 50 ms or 20% of the
+% reference note's duration, whichever is larger.
+
+
+% Check if the matched notes end within the allowed time.
 est = estNotes(matchPairs(:,1),:);
 ref = refNotes(matchPairs(:,2),:);
 
-% Calculate offset errors
+
 offsetErr = est(:,2) - ref(:,2);
-
-% Calculate reference durations
 duration = ref(:,2) - ref(:,1);
-
-% Offset tolerance
 offsetTol = max(0.05, 0.20 * duration);
-
-% Determine correct offsets
 offsetHit = abs(offsetErr) <= offsetTol;
 
 % Calculate metrics

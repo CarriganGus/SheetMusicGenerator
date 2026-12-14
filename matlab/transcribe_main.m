@@ -1,10 +1,12 @@
 function result = transcribe_main(wavPath, midiPath)
 
-
+% Find note starts, pitches, and end times.
+% Compare against the MIDI reference if available.
+% Save notes as JSON for the piano roll and sheet music.
 
 hopLen        = 512;  % shared STFT hop (onset + pitch)
-tolSec        = 0.05;  % onset match tolerance (s)
-minNoteDur    = 0.08;  % drop notes shorter than this (s)
+tolSec        = 0.05;  % onset match tolerance
+minNoteDur    = 0.08;  % drop notes shorter than this
 showOnsetPlot = false;
 
 matlabDir  = fileparts(mfilename('fullpath'));
@@ -58,7 +60,7 @@ pitchOut = freq_analysis(wavPath, struct( ...
     'onsetTimes', onsetTimes, ...
     'keepSTFT', false));
 
-%% Segment into notes
+%% Turn the frame detections into notes with start and end times
 audioInfo = audioinfo(wavPath);
 fs = onsetInfo.fs;
 hopLen = pitchOut.params.H;
@@ -77,12 +79,14 @@ if hasRef
     onsetRes = evaluate_onsets(estNotes(:,1), refNotes(:,1), tolSec, true);
     noteRes  = evaluate_notes(estNotes, refNotes, tolSec, true);
     
-    % Evaluate offsets
+    % Check end times only for notes that matched in both onset and pitch
     offsetRes = evaluate_offsets(estNotes, refNotes, noteRes.matchPairs);
     
     pairIdx  = onsetRes.matchPairs;
     pitchAcc = mean(estNotes(pairIdx(:,1), 3) == refNotes(pairIdx(:,2), 3));
-    % Overall transcription scores
+   
+    
+    % Average onset F1, pitch accuracy, and offset accuracy for the partial-credit score
     partialScore = (onsetRes.f1 + pitchAcc + ...
             offsetRes.accuracy) / 3;
 
@@ -150,6 +154,7 @@ else
     axis image off;
 end
 
+
 %% Sheet music (Python)
 sheetPath = fullfile(resultsDir, [baseName '_sheet_music.png']);
 sheetCmd = sprintf('"%s" "%s" "%s" --out "%s"', find_python(), sheetScript, jsonPath, sheetPath);
@@ -169,7 +174,9 @@ result = struct('wavPath', wavPath, 'midiPath', midiPath, 'onsetTimes', onsetTim
     'jsonPath', jsonPath, 'pngPath', pngPath, 'sheetPath', sheetPath);
 end
 
-%% ------------------------------------------------------------------------
+
+
+%% Local functions
 function midiPath = find_midi(dataDir, wavFolder, baseName)
 [~, category] = fileparts(wavFolder);
 candPaths = {fullfile(wavFolder, [baseName '.mid']), ...
@@ -245,7 +252,7 @@ estNotes = sortrows(estNotes, 1);
 end
 
 function bpmVal = get_bpm(midiInfo, baseName, interactive)
-% MIDI tempo > number in the filename (e.g. Cmaj_120_qrtr) > ask > 120
+% BPM from MIDI or filename, otherwise ask (default 120)
 if ~isempty(midiInfo)
     bpmVal = midiInfo.bpm;
     return
@@ -318,8 +325,8 @@ end
 end
 
 function pyExe = find_python()
-% MATLAB's configured Python if there is one, else the py launcher on Windows
-% (plain "python" can hit the Microsoft Store alias), else python on PATH
+
+% Python order: MATLAB setting, Windows py, then python on PATH
 if ispc
     pyExe = 'py';
 else

@@ -1,10 +1,13 @@
-%% Batch evaluation of onset detection on every WAV/MIDI pair in data/
+%% Test onset detection
+% This file compares the detected note starts in each WAV to the matching MIDI file.
+% The start times have to be within 50 ms of each other to count as a match.
+
 clear; clc;
 
 scriptDir  = fileparts(mfilename('fullpath'));
 dataDir    = fullfile(scriptDir, '..', 'data');
 resultsDir = fullfile(scriptDir, '..', 'results');
-tolSec     = 0.05;    % match tolerance (s)
+tolSec     = 0.05;
 
 wavList = dir(fullfile(dataDir, 'audio', '**', '*.wav'));
 if isempty(wavList)
@@ -56,7 +59,7 @@ overallRow = table("ALL", "Overall", NaN, sum(resultsTbl.NumRef), sum(resultsTbl
     'VariableNames', resultsTbl.Properties.VariableNames);
 resultsTbl = [resultsTbl; overallRow];
 
-%% Display and save
+%% Print results and save to CSV
 resultsTbl{:, {'Precision','Recall','F1'}} = round(resultsTbl{:, {'Precision','Recall','F1'}}, 3);
 resultsTbl{:, {'MeanErr_ms','MeanAbsErr_ms','MaxAbsErr_ms'}} = ...
     round(resultsTbl{:, {'MeanErr_ms','MeanAbsErr_ms','MaxAbsErr_ms'}}, 1);

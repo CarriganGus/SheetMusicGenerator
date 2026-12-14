@@ -1,11 +1,9 @@
 function resultsTbl = test_notes()
-%TEST_NOTES Batch note-level evaluation of transcribe_main on every WAV/MIDI pair in data/
-%   resultsTbl = test_notes
-%
-%   Writes results/note_results.csv and results/note_results_table.html.
-%   Each file's <name>_notes.json and <name>_piano_roll.png also land in results/.
-%   A note is correct if its onset is within +/-50 ms of a MIDI onset and its
-%   MIDI pitch matches exactly. Pitch accuracy = correct pitch among onset-matched notes.
+
+% This file tests each WAV that has a matching MIDI file.
+% A note counts as correct if it starts within 50 ms of the reference note
+% and has the same MIDI pitch.
+% The summary is saved as a CSV and an HTML table in results/.
 
 tolSec     = 0.05;
 hopLen     = 512;
@@ -18,13 +16,13 @@ if isempty(wavList)
     error('No WAV files found under %s', fullfile(dataDir, 'audio'));
 end
 
-% Keep transcribe_main's figures off screen during the batch
+% Hide plots while test runs
 oldVis = get(groot, 'DefaultFigureVisible');
 set(groot, 'DefaultFigureVisible', 'off');
 restoreVis = onCleanup(@() set(groot, 'DefaultFigureVisible', oldVis)); %#ok<NASGU>
 
 rowList = [];
-onsetTot = [0 0 0];          % TP FP FN
+onsetTot = [0 0 0];
 noteTot  = [0 0 0];
 pitchHitTot  = 0;
 onsetPairTot = 0;
@@ -102,8 +100,9 @@ write_html(resultsTbl, htmlPath, tolSec, 1000*hopLen/fsVal, fsVal);
 fprintf('Saved %s\nSaved %s\n', csvPath, htmlPath);
 end
 
-%% ------------------------------------------------------------------------
+%% Local functions
 function [precVal, recVal, f1Val] = prf(countVec)
+
 % countVec = [TP FP FN]
 precVal = countVec(1) / max(countVec(1) + countVec(2), 1);
 recVal  = countVec(1) / max(countVec(1) + countVec(3), 1);

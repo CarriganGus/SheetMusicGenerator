@@ -1,12 +1,9 @@
 function [onsetTimes, onsetInfo] = onset_detection(audioFile, showPlot)
-%ONSET_DETECTION Spectral-based novelty onset detection (Muller, FMP Sec. 6.1.2)
-%   onsetTimes = onset_detection(audioFile)
-%   [onsetTimes, onsetInfo] = onset_detection(audioFile, showPlot)
-%
-%   audioFile  - path to a WAV file
-%   showPlot   - true to show the diagnostic figure (default false)
-%   onsetTimes - column vector of onset times (s)
-%   onsetInfo  - struct with fs, frame times, flux curves, and parameters
+
+% We find when notes start by looking for sudden increases in the spectrum.
+% We subtract the local average from the spectral flux and pick peaks.
+% Onset times are in seconds. Set showPlot to true to see the plots.
+% Based on Müller's FMP, Section 6.1.2.
 
 if nargin < 2
     showPlot = false;
@@ -44,10 +41,10 @@ frameTime = ((0:numFrames-1)*hopLen + winLen/2 - winLen) / fs;
 %% Log compression:  Y = log(1 + gamma*|X|)
 logSpec = log(1 + gammaComp*abs(stftMat));
 
-%% Spectral flux:  sum_k H( Y(n+1,k) - Y(n,k) ),  assigned to frame n+1
+%% Subtract the local average so sudden changes stand out
 specFlux = [0, sum(max(diff(logSpec, 1, 2), 0), 1)];
 
-%% Local average and enhanced flux
+%% Subtract the local average so sudden changes stand out
 localAvg = movmean(specFlux, 2*avgHalfWin + 1);
 enhFlux  = max(specFlux - localAvg, 0);
 enhFlux  = enhFlux / max(enhFlux);
@@ -106,7 +103,7 @@ sgtitle(fileTitle(audioFile), 'Interpreter', 'none', 'FontWeight', 'bold');
 end
 
 function figTitle = fileTitle(audioFile)
-% e.g. Cmaj_120_qrtr_asc.wav -> "Cmaj_120_qrtr_asc.wav  -  Cmaj | 120 BPM | quarter, ascending"
+% Use the filename to show the scale, tempo, note length, and direction.
 [~, baseName, fileExt] = fileparts(audioFile);
 nameParts = split(baseName, '_');
 if numel(nameParts) < 2
