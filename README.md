@@ -18,24 +18,12 @@ result against a MIDI ground truth, and draws it as a piano roll and as sheet mu
 matplotlib (`py -m pip install -r python/requirements.txt` on Windows,
 `pip install -r python/requirements.txt` elsewhere).
 
-1. Open the project's Google Drive folder:
-   https://drive.google.com/drive/folders/1H5NcWzkLR54gMpExJXP9cK5Shc0P7yh1?usp=drive_link
-   Go to **Checkpoint WAV & MIDI files > Test Pieces** and download `furelise_120.wav` and
-   `furelise_120.mid`. If Drive bundles them into a zip, unzip it. Keep both files in the
-   **same folder** with their names unchanged, so the MIDI is found automatically.
-   (If your copy of this repo includes `data/audio/`, the same files are already in
-   `data/audio/` and `data/midi/`.)
-2. In MATLAB, open `matlab/transcribe_main.m` and press **Run**. If MATLAB asks, choose
-   **Change Folder**. You can also type `transcribe_main` in the Command Window from the
-   `matlab/` folder.
-3. A file browser opens. Pick the WAV.
-   - If a MIDI with the same name is in the WAV's folder (or in `data/midi/`), it is
-     used automatically for scoring.
-   - If not, a second browser asks for a MIDI. Press **Cancel** to skip scoring and just
-     transcribe.
-   - With no MIDI and no tempo in the filename (e.g. `song_100.wav`), you are asked for
-     the tempo in BPM.
-4. Three figures open:
+1. Download the ZIP file associated with this project.
+2. Go to `SheetMusicGenerator/matlab` and open the file named `run_me.m`. The file
+   automatically runs `transcribe_main.m` and calls two files: `furelise_120.wav`
+   and `furelise_120.mid`.
+3. Press **Run**.
+4. Three figures should open:
    - **Transcription summary:** spectrogram with detected notes (red), MIDI notes
      (green dashed) and onsets (blue).
    - **Piano roll:** detected notes rounded to a 16th-note grid, drawn over the MIDI.
