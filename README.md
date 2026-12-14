@@ -94,10 +94,5 @@ docs/              Report and website material
 ```
 
 ## Data
-- **Where to get it:** the full set of recordings (single notes, C major scales and test
-  pieces) with matching MIDI is in the Google Drive folder linked above. The audio is
-  about 35 MB and is not stored in git; the MIDI files are.
-- **Single notes, C major scales and Für Elise** (`furelise_120`): custom made by the
-  team, with matching MIDI ground truth.
-- **"Nostalgia Loop 2 - Beneath the Stars"** by silverillusionist, Freesound #881654:
-  https://freesound.org/s/881654/. No MIDI, so it is transcribed but not scored.
+- **Where to get it:** all the data is stored under `/data`. Some of this data is also stored in
+  `/matlab/test_data`.
